@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-  <title>WebXR SPZ + VSplat + Hand Grab Sandbox</title>
+  <title>WebXR SPZ + VSplat + Realism Sandbox</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -32,7 +32,7 @@
 
     #panel {
       position: fixed; z-index: 11; top: 56px; left: 12px;
-      width: min(365px, calc(100vw - 24px)); max-height: calc(100vh - 72px);
+      width: min(370px, calc(100vw - 24px)); max-height: calc(100vh - 72px);
       overflow: auto; padding: 13px; border: 1px solid rgba(255,255,255,0.18);
       border-radius: 12px; background: rgba(12, 20, 30, 0.94); backdrop-filter: blur(12px);
     }
@@ -103,7 +103,14 @@
   </div>
 
   <section id="panel" class="hidden">
-    <h3>1. SPZ Scene &amp; Lite Performance</h3>
+    <h3>1. Realism &amp; Visual Effects</h3>
+    <label class="checkRow"><input id="shadowsChk" type="checkbox" checked> Dynamic Lighting &amp; Soft Shadows</label>
+    <label class="checkRow"><input id="depthBlurChk" type="checkbox"> Depth Blur / Auto-Focus (Desktop)</label>
+    <label class="checkRow"><input id="motionBlurChk" type="checkbox"> Motion Blur (Desktop)</label>
+    <div class="rangeRow"><span>Exposure</span><input id="exposureSlider" type="range" min="0.5" max="2.0" step="0.05" value="1.08"><span id="exposureVal">1.08</span></div>
+
+    <hr>
+    <h3>2. SPZ Scene &amp; Lite Performance</h3>
     <label>Load .spz / .ply / .splat</label>
     <input id="spzFile" type="file" accept=".spz,.ply,.splat">
     <div class="row">
@@ -131,8 +138,8 @@
     <div class="rangeRow"><span>SPZ Scale</span><input id="spzScale" type="range" min="0.25" max="3" step="0.05" value="1"><span id="spzScaleVal">1.00</span></div>
 
     <hr>
-    <h3>2. VSplat &amp; Retargeting System</h3>
-    <label>Character .vsplat (uses assets/models/skeleton.glb hidden for retarget)</label>
+    <h3>3. VSplat &amp; Retargeting System</h3>
+    <label>Character .vsplat (uses assets/models/skeleton.glb hidden)</label>
     <input id="vsplatFile" type="file" accept=".vsplat,.spz">
     <label>Animation to Retarget (.fbx / .glb)</label>
     <input id="animFile" type="file" accept=".fbx,.glb">
@@ -149,25 +156,28 @@
     </div>
 
     <hr>
-    <h3>3. VR Toolbar Models &amp; Controls</h3>
-    <label>Import .glb into VR Toolbar Spawn List</label>
-    <input id="catalogGlbFile" type="file" accept=".glb,model/gltf-binary">
+    <h3>4. Import .glb &amp; Folder Models</h3>
+    <label>Import .glb (spawns in front of you + adds to VR Toolbar)</label>
+    <input id="catalogGlbFile" type="file" accept=".glb,model/gltf-binary" multiple>
     <div class="row">
-      <button id="addGlbBtn" type="button">Add to VR Toolbar</button>
+      <button id="addGlbBtn" type="button">Import &amp; Spawn GLB</button>
+      <button id="rescanModelsBtn" type="button">Scan assets/models</button>
+    </div>
+    <div class="row">
       <button id="clearObjsBtn" type="button">Clear Objects</button>
+      <button id="resetSphereBtn" type="button">Reset Test Sphere</button>
     </div>
     <label class="checkRow"><input id="gravityChk" type="checkbox" checked> Enable gravity &amp; floor bounce</label>
     <label class="checkRow"><input id="armsChk" type="checkbox" checked> Enable rigged arms (assets/models/arms.glb)</label>
     <div class="row">
-      <button id="resetSphereBtn" type="button">Reset Test Sphere</button>
       <button id="exitXrBtn" type="button">Exit VR/AR</button>
     </div>
     <div style="margin-top:8px;color:#94a3b8;font-size:11px;line-height:1.45;">
       <b>Controls inside VR/AR:</b><br>
-      • <b>Left Joystick:</b> Walk / Strafe<br>
-      • <b>Right Joystick:</b> Left/Right Turn (Snap/Smooth) • Up/Down Height<br>
-      • <b>Thumbstick Click (L or R):</b> Toggle VR Toolbar in front of you<br>
-      • <b>Hand Tracking:</b> Open left palm &amp; tap the blue circle with right index finger
+      • <b>Two-Hand Pinch + Move:</b> Resize any object with both hands!<br>
+      • <b>Left Joystick:</b> Walk / Strafe • <b>Right Joystick:</b> Turn / Height<br>
+      • <b>Thumbstick Click (L or R)</b> or <b>Left-Palm Circle Tap:</b> Toggle VR Toolbar<br>
+      • <b>Folder Auto-Load:</b> Put models in <code>assets/models/animals/*.glb</code>, <code>objects/*.glb</code>, etc. (or list them in <code>assets/models/manifest.json</code>).
     </div>
   </section>
 
@@ -188,6 +198,7 @@
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
     import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+    import { VisualsManager } from './visuals.js';
     import { ImportManager, LITE_PRESETS } from './import.js';
     import { initHands } from './hands.js';
     import { initToolbar } from './toolbar.js';
@@ -213,7 +224,7 @@
     };
 
     // =========================================================================
-    // 1. RENDERER, SCENE, PLAYER RIG & LIGHTING
+    // 1. RENDERER, SCENE, PLAYER RIG & REALISM VISUALS
     // =========================================================================
     const isQuest = /Quest|Oculus|Android/i.test(navigator.userAgent);
     const renderer = new THREE.WebGLRenderer({
@@ -247,14 +258,11 @@
     controls.target.set(0, 1.15, -0.75);
     controls.update();
 
-    scene.add(new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.35));
-    const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.4);
-    keyLight.position.set(2.5, 4.5, 2.5);
-    scene.add(keyLight);
+    const visuals = new VisualsManager({ renderer, scene, camera, isQuest });
 
     const floorGrid = new THREE.GridHelper(16, 32, 0x38bdf8, 0x1e293b);
     floorGrid.material.transparent = true;
-    floorGrid.material.opacity = 0.5;
+    floorGrid.material.opacity = 0.42;
     scene.add(floorGrid);
 
     // =========================================================================
@@ -275,10 +283,10 @@
     }
 
     const APP = {
-      THREE, scene, camera, renderer, playerRig, gltfLoader,
+      THREE, scene, camera, renderer, playerRig, gltfLoader, visuals,
       entities: [],
       gravityEnabled: true,
-      turnMode: 'snap', // 'snap' | 'smooth'
+      turnMode: 'snap',
       headPos: new THREE.Vector3(0, 1.5, 0),
       headFwd: new THREE.Vector3(0, 0, -1),
       headUp: new THREE.Vector3(0, 1, 0),
@@ -302,6 +310,13 @@
     // =========================================================================
     const importer = new ImportManager({
       scene, renderer, camera, isQuest,
+      getHeadPose: () => ({
+        headPos: APP.headPos,
+        headFwd: APP.headFwd,
+        headUp: APP.headUp,
+        rigY: playerRig.position.y
+      }),
+      onEnhanceObject: (obj) => visuals.enhanceObject(obj),
       onStatus: setStatus,
       onError: showError,
       onCatalogChange: () => APP.toolbar?.refreshCatalog?.(),
@@ -312,17 +327,17 @@
     const toolbar = initToolbar(APP);
     const handsApi = initHands(APP);
 
-    function spawnTestSphere(pos = new THREE.Vector3(0, 1.15, -0.72)) {
-      const ent = importer.spawnEntity('builtin_sphere', pos, { floating: true });
+    function spawnTestSphere() {
+      const ent = importer.spawnEntity('builtin_sphere', null, { floating: true });
       if (ent) {
         APP.entities.push(ent);
-        importer.selectItem(ent.id);
-        showToast('Test Sphere spawned — grab or push it!');
+        showToast('Test Sphere spawned in front of you!');
       }
       return ent;
     }
 
     spawnTestSphere();
+    importer.discoverRepoModels?.('./assets/models/').catch(() => {});
 
     // =========================================================================
     // 4. WEBXR CONTROLLERS, HAND TRACKING & TRUE VIEWER-POSE LOCOMOTION
@@ -370,8 +385,7 @@
         const refSpace = renderer.xr.getReferenceSpace();
         const pose = refSpace ? xrFrame.getViewerPose(refSpace) : null;
         if (pose) {
-          const p = pose.transform.position;
-          const o = pose.transform.orientation;
+          const p = pose.transform.position, o = pose.transform.orientation;
           _localHeadPos.set(p.x, p.y, p.z);
           _localHeadQuat.set(o.x, o.y, o.z, o.w);
           playerRig.updateMatrixWorld(true);
@@ -413,7 +427,6 @@
       APP.hands.right.active = false;
       if (!renderer.xr.isPresenting) return;
 
-      // Update world matrices of rig children before reading controller/hand world poses
       playerRig.updateMatrixWorld(true);
 
       for (const rec of xrSlotsByIndex) {
@@ -447,7 +460,6 @@
           slot.pinching = rec.selecting;
           slot.gripping = rec.squeezing;
 
-          // Thumbstick CLICK (button 3) on Left or Right controller toggles VR Toolbar in front of you
           const stickClick = !!(slot.gamepad?.buttons?.[3]?.pressed);
           if (stickClick && !slot.stickBtnPrev) toolbar?.toggle();
           slot.stickBtnPrev = stickClick;
@@ -460,7 +472,6 @@
         slot.prevPos.copy(slot.pos);
       }
 
-      // --- Joystick Locomotion (pitch-safe horizontal forward) ---
       const deadzone = 0.16;
       if (APP.hands.left.isController && APP.hands.left.gamepad) {
         const { x, y } = getStickAxes(APP.hands.left.gamepad);
@@ -519,11 +530,14 @@
 
       playerRig.position.set(0, 0, 0); playerRig.rotation.set(0, 0, 0);
       controls.enabled = false;
+      visuals.setARMode(isAR);
+
       if (isAR) { scene.background = null; renderer.setClearAlpha(0); floorGrid.visible = false; }
       else { scene.background = new THREE.Color(0x0b1118); renderer.setClearAlpha(1); floorGrid.visible = !importer.activeSpz; }
 
       session.addEventListener('end', () => {
         currentXrMode = null;
+        visuals.setARMode(false);
         playerRig.position.set(0, 0, 0); playerRig.rotation.set(0, 0, 0);
         camera.position.set(0, 1.42, 0.95);
         controls.enabled = true; controls.target.set(0, 1.15, -0.75); controls.update();
@@ -549,6 +563,21 @@
     document.getElementById('spawnSphereBtn').onclick = () => spawnTestSphere();
     document.getElementById('exitXrBtn').onclick = () => renderer.xr.getSession()?.end?.().catch(() => {});
 
+    // Realism toggles
+    const depthChk = document.getElementById('depthBlurChk');
+    const motionChk = document.getElementById('motionBlurChk');
+    depthChk.checked = visuals.settings.depthBlur;
+    motionChk.checked = visuals.settings.motionBlur;
+    document.getElementById('shadowsChk').onchange = (e) => visuals.setShadowsEnabled(e.target.checked);
+    depthChk.onchange = (e) => visuals.setDepthBlurEnabled(e.target.checked);
+    motionChk.onchange = (e) => visuals.setMotionBlurEnabled(e.target.checked);
+    document.getElementById('exposureSlider').oninput = (e) => {
+      const v = Number(e.target.value);
+      document.getElementById('exposureVal').textContent = v.toFixed(2);
+      visuals.setExposure(v);
+    };
+
+    // SPZ controls
     document.getElementById('loadSpzBtn').onclick = async () => {
       try {
         const f = document.getElementById('spzFile').files?.[0];
@@ -624,13 +653,24 @@
     document.getElementById('resetPoseBtn').onclick = () => { importer.resetCharacterPose(); showToast('Pose reset'); };
     document.getElementById('turnCharBtn').onclick = () => importer.rotateVsplatYaw90();
 
-    // Catalog GLB & physics toggles
+    // Import & immediately spawn .glb + folder scan
     document.getElementById('addGlbBtn').onclick = async () => {
       try {
-        const f = document.getElementById('catalogGlbFile').files?.[0];
-        if (!f) throw new Error('Choose a .glb model first.');
-        await importer.importGlbToCatalog(f);
+        const files = Array.from(document.getElementById('catalogGlbFile').files || []);
+        if (!files.length) throw new Error('Choose one or more .glb models first.');
+        for (const f of files) {
+          const id = await importer.importGlbToCatalog(f);
+          if (id) {
+            const ent = importer.spawnEntity(id, null, { floating: true });
+            if (ent) APP.entities.push(ent);
+          }
+        }
+        showToast(`Spawned ${files.length} GLB model(s) in front of you!`);
       } catch (err) { showError(err); }
+    };
+    document.getElementById('rescanModelsBtn').onclick = async () => {
+      const count = (await importer.discoverRepoModels?.('./assets/models/')) || 0;
+      showToast(`Found ${count} folder model(s) in assets/models`);
     };
     document.getElementById('clearObjsBtn').onclick = () => APP.clearSpawnedEntities();
     document.getElementById('gravityChk').onchange = (e) => {
@@ -641,16 +681,17 @@
     document.getElementById('resetSphereBtn').onclick = () => {
       const existing = APP.entities.find((e) => e.id.includes('builtin_sphere'));
       if (existing) {
-        existing.group.position.set(0, 1.15, -0.72);
+        const { pos } = importer.getFrontSpawnPose(0.72, -0.14);
+        existing.group.position.copy(pos);
         existing.floatingUntilGrab = true;
         existing.physics.vel.set(0, 0, 0);
         existing.physics.angVel.set(0, 0, 0);
-        showToast('Test Sphere reset');
+        showToast('Test Sphere reset in front of you');
       } else spawnTestSphere();
     };
 
     // =========================================================================
-    // 7. MAIN LOOP (receives xrFrame directly for accurate HMD viewer pose)
+    // 7. MAIN LOOP
     // =========================================================================
     let prevTime = performance.now(), elapsed = 0;
 
@@ -665,8 +706,9 @@
       syncXRInputs(dt);
       importer.update(dt);
       for (const fn of updateHooks) fn(dt, elapsed);
+      visuals.update(dt, APP.headPos, APP.headFwd, APP.entities);
 
-      renderer.render(scene, camera);
+      visuals.render();
     });
 
     addEventListener('resize', () => {
@@ -674,6 +716,7 @@
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(Math.min(devicePixelRatio || 1, isQuest ? 1.15 : 1.5));
       renderer.setSize(innerWidth, innerHeight, false);
+      visuals.resize(innerWidth, innerHeight);
     });
   </script>
 </body>

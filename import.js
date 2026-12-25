@@ -367,6 +367,8 @@ function createCheckeredSphereTexture() {
 export class ImportManager {
   constructor({
     scene, renderer, camera, isQuest = false,
+    getHeadPose = null,
+    onEnhanceObject = null,
     onStatus = () => {}, onError = () => {},
     onCatalogChange = () => {}, onSceneChange = () => {}
   }) {
@@ -374,6 +376,8 @@ export class ImportManager {
     this.renderer = renderer;
     this.camera = camera;
     this.isQuest = isQuest;
+    this.getHeadPose = getHeadPose;
+    this.onEnhanceObject = onEnhanceObject;
     this.onStatus = onStatus;
     this.onError = onError;
     this.onCatalogChange = onCatalogChange;
@@ -394,7 +398,7 @@ export class ImportManager {
     // VSplat + Skeleton Data (NEVER rendered as a mesh!)
     this.vsplatGroup = new THREE.Group();
     this.vsplatGroup.name = 'VSPLAT_RETARGET_ROOT';
-    this.vsplatGroup.position.set(0, 0, -1.75);
+    this.vsplatGroup.position.set(0, 0, -1.55);
     this.scene.add(this.vsplatGroup);
 
     this.skeletonUrl = './assets/models/skeleton.glb';
@@ -419,6 +423,32 @@ export class ImportManager {
     this.scene.add(this._selHelper);
 
     this._initSparkRenderer();
+  }
+
+  /**
+   * Computes a comfortable spawn point right in front of the user (never inside their spot or far away).
+   */
+  getFrontSpawnPose(dist = 0.72, yOffset = -0.16) {
+    const hp = this.getHeadPose?.() || null;
+    const headPos = hp?.headPos ? hp.headPos.clone() : this.camera.getWorldPosition(new THREE.Vector3());
+    const headFwd = hp?.headFwd ? hp.headFwd.clone() : this.camera.getWorldDirection(new THREE.Vector3());
+    const headUp = hp?.headUp ? hp.headUp.clone() : new THREE.Vector3(0, 1, 0);
+    const rigY = hp?.rigY ?? 0;
+
+    const horiz = headFwd.clone();
+    horiz.y = 0;
+    if (horiz.lengthSq() < 0.04) {
+      horiz.copy(headUp);
+      if (headFwd.y < 0) horiz.negate();
+      horiz.y = 0;
+    }
+    if (horiz.lengthSq() < 1e-4) horiz.set(0, 0, -1);
+    horiz.normalize();
+
+    const pos = headPos.clone().addScaledVector(horiz, dist);
+    pos.y = Math.max(rigY + 0.35, headPos.y + yOffset);
+    const yaw = Math.atan2(-horiz.x, -horiz.z);
+    return { pos, horiz, yaw, rigY };
   }
 
   // --------------------------------------------------------------------------
@@ -553,7 +583,6 @@ export class ImportManager {
 
   async loadVsplatFromBytes(bytes, name = 'character.vsplat') {
     this.onStatus(`Loading VSplat (${name})...`);
-    // Load skeleton.glb data in memory for FBX retargeting (never rendered as a mesh!)
     if (!this.skelData) {
       try { await this.loadSkeletonFromUrl(this.skeletonUrl); } catch (_) {}
     }
@@ -576,9 +605,14 @@ export class ImportManager {
     this.vsplatModel = model;
     this.vsplatGroup.add(model);
 
-    if (this.activeClip) {
-      this._playClip(this.activeClip);
-    }
+    // Place VSplat cleanly in front of user on the floor, facing the user
+    const { pos, rigY } = this.getFrontSpawnPose(1.55, 0);
+    this.vsplatGroup.position.set(pos.x, rigY, pos.z);
+    const hp = this.getHeadPose?.()?.headPos || this.camera.position;
+    this.vsplatGroup.lookAt(hp.x, rigY, hp.z);
+    this.skeletonYawOffset = this.vsplatGroup.rotation.y;
+
+    if (this.activeClip) this._playClip(this.activeClip);
 
     this.registerSceneItem({
       id: 'scene_vsplat',
@@ -633,10 +667,7 @@ export class ImportManager {
     this.vsplatModel.update?.(0);
   }
 
-  setAnimPlaying(playing) {
-    this.animPlaying = !!playing;
-    if (this.vsplatModel) this.vsplatModel.paused = !this.animPlaying;
-  }
+  setAnimPlaying(playing) { this.animPlaying = !!playing; if (this.vsplatModel) this.vsplatModel.paused = !this.animPlaying; }
 
   resetCharacterPose() {
     if (!this.vsplatModel) return;
@@ -670,9 +701,10 @@ export class ImportManager {
 
   scaleSelected(factor) {
     const item = this.getSelectedItem(); if (!item?.object) return false;
-    item.object.scale.setScalar(THREE.MathUtils.clamp(item.object.scale.x * factor, 0.12, 6.0));
+    item.object.scale.setScalar(THREE.MathUtils.clamp(item.object.scale.x * factor, 0.08, 8.0));
     item.object.updateMatrixWorld(true);
     if (item.type === 'spz') this.syncSpzTransformFromObject();
+    if (item.entity?.group?.userData) item.entity.group.userData._handCol = null;
     return true;
   }
   rotateSelectedY(deg) {
@@ -687,7 +719,12 @@ export class ImportManager {
     item.object.position.copy(item.defaultPos); item.object.quaternion.copy(item.defaultQuat); item.object.scale.copy(item.defaultScale);
     item.object.updateMatrixWorld(true);
     if (item.type === 'spz') this.syncSpzTransformFromObject();
-    if (item.entity) { item.entity.floatingUntilGrab = true; item.entity.physics.vel.set(0, 0, 0); item.entity.physics.angVel.set(0, 0, 0); }
+    if (item.entity) {
+      item.entity.floatingUntilGrab = true;
+      item.entity.physics.vel.set(0, 0, 0);
+      item.entity.physics.angVel.set(0, 0, 0);
+      if (item.entity.group?.userData) item.entity.group.userData._handCol = null;
+    }
     return true;
   }
   deleteSelected(onRemoveEntity) {
@@ -699,7 +736,7 @@ export class ImportManager {
   }
 
   // --------------------------------------------------------------------------
-  // 5. GLB MODEL CATALOG & ANALYTIC COLLIDER SPAWNER
+  // 5. GLB MODEL CATALOG & REAL-SIZE SPAWNER
   // --------------------------------------------------------------------------
   async importGlbToCatalog(file) {
     if (!file) return null;
@@ -707,9 +744,23 @@ export class ImportManager {
     const parsed = await new Promise((res, rej) => this.gltfLoader.parse(bytes, '', res, rej));
     const cleanLabel = file.name.replace(/\.glb$/i, '').slice(0, 16);
     const id = 'glb_' + cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + this.modelCatalog.size;
-    this.modelCatalog.set(id, { id, label: cleanLabel, template: parsed.scene, targetSize: 0.36 });
+
+    // Keep REAL 1:1 meter size! Only normalize obvious non-meter units (cm/mm or microscopic).
+    const tpl = parsed.scene;
+    tpl.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(tpl);
+    let unitFactor = 1.0;
+    if (!box.isEmpty()) {
+      const sz = new THREE.Vector3(); box.getSize(sz);
+      const maxDim = Math.max(sz.x, sz.y, sz.z);
+      if (maxDim > 80) unitFactor = 0.001;       // exported in mm -> meters
+      else if (maxDim > 8) unitFactor = 0.01;    // exported in cm -> meters
+      else if (maxDim < 0.015 && maxDim > 0) unitFactor = 0.35 / maxDim;
+    }
+
+    this.modelCatalog.set(id, { id, label: cleanLabel, template: tpl, unitFactor });
     this.onCatalogChange();
-    this.onStatus(`Added "${cleanLabel}" to VR Toolbar!`);
+    this.onStatus(`Imported "${cleanLabel}" (scale ${unitFactor === 1 ? '1:1 real' : unitFactor + 'x'})`);
     return id;
   }
 
@@ -723,44 +774,62 @@ export class ImportManager {
     return [...builtins, ...Array.from(this.modelCatalog.values()).map((e) => ({ id: e.id, label: e.label, builtin: false }))];
   }
 
-  spawnEntity(id, position, { floating = true } = {}) {
+  spawnEntity(id, position = null, { floating = true } = {}) {
     const group = new THREE.Group(), seq = this._entitySeq++;
     group.name = `SPAWN_${id}_${seq}`;
-    let label = id, mass = 1.0, collider = null;
+    let label = id, mass = 1.0, collider = null, broadR = 0.12, spawnYOff = -0.14;
 
     if (id === 'builtin_sphere') {
       const r = 0.095;
-      group.add(new THREE.Mesh(new THREE.SphereGeometry(r, 28, 20), new THREE.MeshStandardMaterial({ map: this.sphereTex, roughness: 0.25, metalness: 0.12 })));
-      label = `Sphere #${seq}`; mass = 0.75; collider = { kind: 'sphere', radius: r };
+      group.add(new THREE.Mesh(new THREE.SphereGeometry(r, 32, 24), new THREE.MeshStandardMaterial({ map: this.sphereTex, roughness: 0.25, metalness: 0.15 })));
+      label = `Sphere #${seq}`; mass = 0.75; collider = { kind: 'sphere', radius: r }; broadR = r;
     } else if (id === 'builtin_cube') {
       const s = 0.17;
-      group.add(new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35, metalness: 0.15 })));
-      label = `Cube #${seq}`; mass = 1.1; collider = { kind: 'box', half: new THREE.Vector3(s * 0.5, s * 0.5, s * 0.5) };
+      group.add(new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.38, metalness: 0.15 })));
+      label = `Cube #${seq}`; mass = 1.1; collider = { kind: 'box', half: new THREE.Vector3(s * 0.5, s * 0.5, s * 0.5) }; broadR = s * 0.85;
     } else if (id === 'builtin_cylinder') {
       const r = 0.072, h = 0.21;
-      group.add(new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 24), new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.32, metalness: 0.2 })));
-      label = `Cylinder #${seq}`; mass = 0.95; collider = { kind: 'cylinder', radius: r, halfH: h * 0.5 };
+      group.add(new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 28), new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.32, metalness: 0.2 })));
+      label = `Cylinder #${seq}`; mass = 0.95; collider = { kind: 'cylinder', radius: r, halfH: h * 0.5 }; broadR = Math.hypot(r, h * 0.5);
     } else if (id === 'builtin_torus') {
       const majorR = 0.095, tubeR = 0.032;
-      group.add(new THREE.Mesh(new THREE.TorusGeometry(majorR, tubeR, 16, 32), new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.28, metalness: 0.35 })));
-      label = `Torus #${seq}`; mass = 0.7; collider = { kind: 'torus', majorR, tubeR };
+      group.add(new THREE.Mesh(new THREE.TorusGeometry(majorR, tubeR, 20, 36), new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.28, metalness: 0.35 })));
+      label = `Torus #${seq}`; mass = 0.7; collider = { kind: 'torus', majorR, tubeR }; broadR = majorR + tubeR;
     } else {
       const entry = this.modelCatalog.get(id); if (!entry) return null;
-      const clone = entry.template.clone(true); clone.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(clone), half = new THREE.Vector3(0.14, 0.14, 0.14);
+      const clone = entry.template.clone(true);
+      if (entry.unitFactor !== 1.0) clone.scale.multiplyScalar(entry.unitFactor);
+      clone.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(clone);
+      const half = new THREE.Vector3(0.14, 0.14, 0.14);
       if (!box.isEmpty()) {
-        const sz = new THREE.Vector3(), center = new THREE.Vector3(); box.getSize(sz); box.getCenter(center);
-        const scale = entry.targetSize / Math.max(sz.x, sz.y, sz.z, 0.001);
-        clone.scale.multiplyScalar(scale); clone.position.sub(center.multiplyScalar(scale)); half.copy(sz).multiplyScalar(scale * 0.5);
+        const sz = new THREE.Vector3(), center = new THREE.Vector3();
+        box.getSize(sz); box.getCenter(center);
+        clone.position.sub(center);
+        half.copy(sz).multiplyScalar(0.5);
+        broadR = half.length();
+        // Large real-size furniture/props spawn slightly lower so floor/eye view feels natural
+        if (sz.y > 0.75) spawnYOff = -0.35;
       }
-      group.add(clone); label = `${entry.label} #${seq}`; mass = 1.25; collider = { kind: 'box', half };
+      group.add(clone);
+      label = `${entry.label} #${seq}`;
+      mass = THREE.MathUtils.clamp(0.4 + half.x * half.y * half.z * 32, 0.5, 25);
+      collider = { kind: 'box', half };
     }
 
-    if (position) group.position.copy(position);
-    else {
-      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-      const head = new THREE.Vector3(); this.camera.getWorldPosition(head);
-      group.position.copy(head).addScaledVector(fwd, 0.62); group.position.y = Math.max(0.45, Math.min(1.6, group.position.y - 0.12));
+    // Upgrade PBR textures, micro-normal/roughness & shadows via visuals.js
+    this.onEnhanceObject?.(group);
+
+    if (position) {
+      group.position.copy(position);
+    } else {
+      const spawnDist = THREE.MathUtils.clamp(0.68 + broadR * 0.85, 0.72, 2.2);
+      const { pos } = this.getFrontSpawnPose(spawnDist, spawnYOff);
+      // Keep large real-size props resting cleanly above floor
+      if (collider?.half && pos.y - collider.half.y < 0.02) {
+        pos.y = collider.half.y + 0.02;
+      }
+      group.position.copy(pos);
     }
 
     this.scene.add(group);
@@ -770,6 +839,7 @@ export class ImportManager {
       meta: { isStatic: false, defaultGravity: true, defaultPhysicsEnabled: true }
     };
     this.registerSceneItem({ id: entity.id, label, type: 'model', object: group, entity });
+    this.selectItem(entity.id);
     return entity;
   }
 
@@ -778,9 +848,8 @@ export class ImportManager {
   // --------------------------------------------------------------------------
   update(dt) {
     if (this.spark) this.spark.preUpdate = !this.renderer.xr.isPresenting;
-    if (this.vsplatModel && !this.vsplatModel.paused) {
-      this.vsplatModel.update?.(dt);
-    }
+    if (this.vsplatModel && !this.vsplatModel.paused) this.vsplatModel.update?.(dt);
+
     const sel = this.getSelectedItem();
     if (sel?.object?.parent) {
       this._selBox.setFromObject(sel.object);
