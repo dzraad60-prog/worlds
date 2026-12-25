@@ -100,17 +100,13 @@ function canonicalBoneKey(rawName) {
     .replace(/^valvebiped_bip01_/, '')
     .replace(/^armature[:_|\/]/, '')
     .replace(/[\.\-\s]+/g, '_');
-
-  for (const [key, re] of BONE_ALIASES) {
-    if (re.test(s)) return key;
-  }
-  const fingerSide = /(^|_)(left|l)(_|$)/.test(s) ? 'left' : (/(^|_)(right|r)(_|$)/.test(s) ? 'right' : null);
-  if (fingerSide) {
+  for (const [key, re] of BONE_ALIASES) if (re.test(s)) return key;
+  const side = /(^|_)(left|l)(_|$)/.test(s) ? 'left' : (/(^|_)(right|r)(_|$)/.test(s) ? 'right' : null);
+  if (side) {
     for (const f of ['thumb', 'index', 'middle', 'ring', 'pinky', 'little']) {
       if (s.includes(f)) {
-        const idxMatch = s.match(/([1-4])(?:_?end)?$/);
-        const fNorm = f === 'little' ? 'pinky' : f;
-        return `${fingerSide}_${fNorm}_${idxMatch ? idxMatch[1] : '1'}`;
+        const idx = s.match(/([1-4])(?:_?end)?$/);
+        return `${side}_${f === 'little' ? 'pinky' : f}_${idx ? idx[1] : '1'}`;
       }
     }
   }
@@ -119,82 +115,51 @@ function canonicalBoneKey(rawName) {
 
 function captureRestPose(root) {
   root.updateMatrixWorld(true);
-  const byKey = new Map();
-  const byName = new Map();
-  const bones = [];
-
+  const byKey = new Map(), byName = new Map(), bones = [];
   root.traverse((obj) => {
     if (!obj.isBone) return;
     const key = canonicalBoneKey(obj.name);
-    const wq = new THREE.Quaternion();
-    const wp = new THREE.Vector3();
-    obj.getWorldQuaternion(wq);
-    obj.getWorldPosition(wp);
+    const wq = new THREE.Quaternion(), wp = new THREE.Vector3();
+    obj.getWorldQuaternion(wq); obj.getWorldPosition(wp);
     const entry = {
-      bone: obj,
-      name: obj.name,
-      key,
+      bone: obj, name: obj.name, key,
       restLocalPos: obj.position.clone(),
       restLocalQuat: obj.quaternion.clone(),
       restWorldQuat: wq,
       restWorldQuatInv: wq.clone().invert(),
       restWorldPos: wp,
-      parentWorldQuatInv: obj.parent
-        ? obj.parent.getWorldQuaternion(new THREE.Quaternion()).invert()
-        : new THREE.Quaternion()
+      parentWorldQuatInv: obj.parent ? obj.parent.getWorldQuaternion(new THREE.Quaternion()).invert() : new THREE.Quaternion()
     };
-    bones.push(entry);
-    byName.set(obj.name, entry);
+    bones.push(entry); byName.set(obj.name, entry);
     if (!byKey.has(key)) byKey.set(key, entry);
   });
-
   const hips = byKey.get('hips');
-  const hipsHeight = hips ? Math.max(0.2, hips.restWorldPos.y) : 1.0;
-  return { bones, byKey, byName, hipsHeight };
+  return { bones, byKey, byName, hipsHeight: hips ? Math.max(0.2, hips.restWorldPos.y) : 1.0 };
 }
 
 function createCheckeredSphereTexture() {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 256;
+  const c = document.createElement('canvas'); c.width = 512; c.height = 256;
   const ctx = c.getContext('2d');
   const grad = ctx.createLinearGradient(0, 0, 512, 256);
-  grad.addColorStop(0, '#0ea5e9');
-  grad.addColorStop(0.5, '#38bdf8');
-  grad.addColorStop(1, '#14b8a6');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 256);
-
-  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-  ctx.lineWidth = 5;
-  for (let x = 0; x <= 512; x += 64) {
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 256); ctx.stroke();
-  }
-  for (let y = 0; y <= 256; y += 64) {
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(512, y); ctx.stroke();
-  }
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.fillRect(0, 122, 512, 12);
-
+  grad.addColorStop(0, '#0ea5e9'); grad.addColorStop(0.5, '#38bdf8'); grad.addColorStop(1, '#14b8a6');
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, 512, 256);
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 5;
+  for (let x = 0; x <= 512; x += 64) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 256); ctx.stroke(); }
+  for (let y = 0; y <= 256; y += 64) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(512, y); ctx.stroke(); }
+  ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(0, 122, 512, 12);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
 // ============================================================================
-// IMPORT MANAGER (SPZ + VSPLAT RETARGETING + SELECTABLE SCENE REGISTRY)
+// IMPORT MANAGER
 // ============================================================================
 export class ImportManager {
   constructor({
-    scene,
-    renderer,
-    camera,
-    isQuest = false,
-    onStatus = () => {},
-    onError = () => {},
-    onCatalogChange = () => {},
-    onSceneChange = () => {},
-    onDiag = () => {}
+    scene, renderer, camera, isQuest = false,
+    onStatus = () => {}, onError = () => {},
+    onCatalogChange = () => {}, onSceneChange = () => {}, onDiag = () => {}
   }) {
     this.scene = scene;
     this.renderer = renderer;
@@ -210,32 +175,30 @@ export class ImportManager {
     this.fbxLoader = new FBXLoader();
     this.sphereTex = createCheckeredSphereTexture();
 
-    // ---- SPZ / Spark Lite Performance State ----
+    // SPZ / Spark Lite Performance
     this.spark = null;
     this.activeSpz = null;
     this.activeSpzName = '';
     this.sparkPreset = isQuest ? 'ultra-lite' : 'lite';
     this.sparkConfig = { ...LITE_PRESETS[this.sparkPreset] };
-    this.spzTransform = {
-      x: 0,
-      y: 0,
-      z: 0,
-      rotYDeg: 0,
-      scale: 1,
-      flipped: false
-    };
+    this.spzTransform = { x: 0, y: 0, z: 0, rotYDeg: 0, scale: 1, flipped: false };
 
-    // ---- VSplat + Skeleton Retargeting State ----
+    // VSplat + Hidden Skeleton Retargeting
     this.vsplatGroup = new THREE.Group();
     this.vsplatGroup.name = 'VSPLAT_RETARGET_ROOT';
     this.vsplatGroup.position.set(0, 0, -1.75);
     this.scene.add(this.vsplatGroup);
 
+    this.skeletonUrl = './assets/models/skeleton.glb';
+    this.skeletonBytes = null;
+    this.skeletonBlobUrl = null;
     this.skeletonRoot = null;
     this.skeletonRest = null;
-    this.skeletonVisible = true;
+    this.skeletonVisible = false; // HIDDEN by default — used only for retargeting!
     this.skeletonYawOffset = 0;
 
+    this.vsplatEngine = null;
+    this.vsplatSceneCtx = null;
     this.vsplatInstance = null;
     this.vsplatKind = null;
     this.vsplatMixer = null;
@@ -244,19 +207,16 @@ export class ImportManager {
     this.animPlaying = true;
     this.animSpeed = 1.0;
     this.sourceAnimUrl = null;
-    this.vsplatBytes = null;
-    this.vsplatName = '';
     this._vsplatBlobUrl = null;
     this.lastVsplatDiag = '';
 
-    // ---- Spawnable GLB Catalog & Scene Selection ----
+    // Spawnable GLB Catalog & Scene Selection
     this.modelCatalog = new Map();
-    this.sceneItems = new Map(); // id -> { id, label, type, object, defaultPos, defaultQuat, defaultScale, entity? }
+    this.sceneItems = new Map();
     this.selectedId = null;
     this.moveSelectedMode = false;
     this._entitySeq = 1;
 
-    // Selection wireframe helper
     this._selBox = new THREE.Box3();
     this._selHelper = new THREE.Box3Helper(this._selBox, 0x38bdf8);
     this._selHelper.visible = false;
@@ -267,24 +227,24 @@ export class ImportManager {
   }
 
   // --------------------------------------------------------------------------
-  // 0. DIAGNOSTICS FOR @viggle/splat-engine-three
+  // 0. FULL DIAGNOSTICS FOR @viggle/splat-engine-three
   // --------------------------------------------------------------------------
   inspectSplatEngine() {
     const keys = Object.keys(SplatEngine || {});
-    const details = keys.map((k) => {
+    const lines = [`@viggle/splat-engine-three exports (${keys.length}):`, `[${keys.join(', ')}]`, ''];
+    for (const k of keys) {
       const val = SplatEngine[k];
       if (typeof val === 'function') {
-        const sig = val.toString().replace(/\s+/g, ' ').slice(0, 140);
-        const statics = Object.getOwnPropertyNames(val)
-          .filter((p) => !['length', 'name', 'prototype', 'arguments', 'caller'].includes(p));
-        return `• ${k} (fn/class) statics=[${statics.join(',')}] :: ${sig}`;
+        const statics = Object.getOwnPropertyNames(val).filter((p) => !['length', 'name', 'prototype', 'arguments', 'caller'].includes(p));
+        const protos = val.prototype ? Object.getOwnPropertyNames(val.prototype).filter((p) => p !== 'constructor') : [];
+        lines.push(`• ${k}: statics=[${statics.join(', ')}] proto=[${protos.join(', ')}]`);
+      } else if (val && typeof val === 'object') {
+        lines.push(`• ${k} (obj): keys=[${Object.keys(val).slice(0, 20).join(', ')}]`);
+      } else {
+        lines.push(`• ${k} (${typeof val})`);
       }
-      if (val && typeof val === 'object') {
-        return `• ${k} (obj) keys=[${Object.keys(val).slice(0, 12).join(',')}]`;
-      }
-      return `• ${k} (${typeof val})`;
-    });
-    const report = `@viggle/splat-engine-three exports (${keys.length}):\n` + details.join('\n');
+    }
+    const report = lines.join('\n');
     this.lastVsplatDiag = report;
     console.info('[VSplat Engine Inspect]\n' + report);
     this.onDiag(report);
@@ -295,10 +255,7 @@ export class ImportManager {
   // 1. SPARK RENDERER (CUSTOMIZED LITE PERFORMANCE)
   // --------------------------------------------------------------------------
   _initSparkRenderer() {
-    if (!SparkRenderer) {
-      this.onError(new Error('SparkRenderer unavailable from @sparkjsdev/spark'));
-      return;
-    }
+    if (!SparkRenderer) { this.onError(new Error('SparkRenderer unavailable from @sparkjsdev/spark')); return; }
     try {
       this.spark = new SparkRenderer({
         renderer: this.renderer,
@@ -311,14 +268,11 @@ export class ImportManager {
       });
       this.spark.renderOrder = -10;
       this.scene.add(this.spark);
-    } catch (err) {
-      this.onError(err);
-    }
+    } catch (err) { this.onError(err); }
   }
 
   applyLitePreset(presetName) {
-    const preset = LITE_PRESETS[presetName];
-    if (!preset) return;
+    const preset = LITE_PRESETS[presetName]; if (!preset) return;
     this.sparkPreset = presetName;
     Object.assign(this.sparkConfig, preset);
     this._syncSparkProps();
@@ -334,9 +288,7 @@ export class ImportManager {
   _syncSparkProps() {
     if (!this.spark) return;
     for (const [k, v] of Object.entries(this.sparkConfig)) {
-      if (k in this.spark) {
-        try { this.spark[k] = v; } catch (_) {}
-      }
+      if (k in this.spark) try { this.spark[k] = v; } catch (_) {}
     }
   }
 
@@ -345,8 +297,7 @@ export class ImportManager {
   // --------------------------------------------------------------------------
   async loadSpzFromFile(file) {
     if (!file) return null;
-    const bytes = (await file.arrayBuffer()).slice(0);
-    return this.loadSpzFromBytes(bytes, file.name);
+    return this.loadSpzFromBytes((await file.arrayBuffer()).slice(0), file.name);
   }
 
   async loadSpzFromBytes(bytes, fileName = 'scene.spz') {
@@ -359,9 +310,7 @@ export class ImportManager {
     splat.traverse?.((n) => {
       n.renderOrder = -10;
       const mats = Array.isArray(n.material) ? n.material : (n.material ? [n.material] : []);
-      for (const m of mats) {
-        if (m) m.depthWrite = false;
-      }
+      for (const m of mats) if (m) m.depthWrite = false;
     });
 
     this.unloadSpz();
@@ -378,7 +327,6 @@ export class ImportManager {
       object: splat
     });
     this.selectItem('scene_spz');
-
     this.onStatus(`SPZ loaded (${fileName}) — ${this.sparkPreset}`);
     return splat;
   }
@@ -411,35 +359,26 @@ export class ImportManager {
     this.spzTransform.scale = Number(this.activeSpz.scale.x.toFixed(2));
   }
 
-  flipSpz() {
-    this.spzTransform.flipped = !this.spzTransform.flipped;
-    this.applySpzTransform();
-    this.snapSpzFloorToZero();
-    return this.spzTransform;
-  }
+  flipSpz() { this.spzTransform.flipped = !this.spzTransform.flipped; this.applySpzTransform(); this.snapSpzFloorToZero(); return this.spzTransform; }
 
   snapSpzFloorToZero() {
     if (!this.activeSpz) return this.spzTransform;
-    this.activeSpz.position.y = 0;
-    this.activeSpz.updateMatrixWorld(true);
+    this.activeSpz.position.y = 0; this.activeSpz.updateMatrixWorld(true);
     let box = null;
-    try {
-      if (typeof this.activeSpz.getBoundingBox === 'function') box = this.activeSpz.getBoundingBox();
-    } catch (_) {}
+    try { if (typeof this.activeSpz.getBoundingBox === 'function') box = this.activeSpz.getBoundingBox(); } catch (_) {}
     if (!box || box.isEmpty()) box = new THREE.Box3().setFromObject(this.activeSpz);
     if (box && !box.isEmpty() && Number.isFinite(box.min.y)) {
       this.spzTransform.y = Number((-box.min.y * this.spzTransform.scale).toFixed(2));
       this.applySpzTransform();
-      this.onStatus(`SPZ floor snapped to Y=0 (${this.spzTransform.y.toFixed(2)}m)`);
     }
     return this.spzTransform;
   }
 
   // --------------------------------------------------------------------------
-  // 3. SKELETON.GLB LOADER & ROBUST VSPLAT LOADER
+  // 3. HIDDEN SKELETON.GLB + VIGGLE ENGINE SKELETON LIBRARY LOADER
   // --------------------------------------------------------------------------
   async loadSkeletonFromUrl(url = './assets/models/skeleton.glb') {
-    this.onStatus(`Loading skeleton: ${url}...`);
+    this.skeletonUrl = url;
     const res = await fetch(url);
     if (!res.ok) throw new Error(`Skeleton not found (${res.status}): ${url}`);
     return this.loadSkeletonFromBytes(await res.arrayBuffer(), url.split('/').pop() || 'skeleton.glb');
@@ -451,18 +390,18 @@ export class ImportManager {
   }
 
   async loadSkeletonFromBytes(bytes, name = 'skeleton.glb') {
+    this.skeletonBytes = bytes.slice(0);
+    if (this.skeletonBlobUrl) URL.revokeObjectURL(this.skeletonBlobUrl);
+    this.skeletonBlobUrl = URL.createObjectURL(new Blob([this.skeletonBytes], { type: 'model/gltf-binary' }));
+
     const gltf = await new Promise((resolve, reject) => {
-      this.gltfLoader.parse(bytes.slice(0), '', resolve, reject);
+      this.gltfLoader.parse(this.skeletonBytes.slice(0), '', resolve, reject);
     });
 
     if (this.skeletonRoot) {
       this.vsplatGroup.remove(this.skeletonRoot);
-      this.skeletonRoot = null;
-      this.skeletonRest = null;
-      if (this.vsplatMixer) {
-        this.vsplatMixer.stopAllAction();
-        this.vsplatMixer = null;
-      }
+      this.skeletonRoot = null; this.skeletonRest = null;
+      if (this.vsplatMixer) { this.vsplatMixer.stopAllAction(); this.vsplatMixer = null; }
     }
 
     const root = gltf.scene;
@@ -470,21 +409,18 @@ export class ImportManager {
     root.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(root);
     if (!box.isEmpty()) {
-      const sz = new THREE.Vector3();
-      box.getSize(sz);
+      const sz = new THREE.Vector3(); box.getSize(sz);
       if (sz.y > 0.01 && (sz.y < 0.7 || sz.y > 3.0)) root.scale.multiplyScalar(1.7 / sz.y);
       root.updateMatrixWorld(true);
       const box2 = new THREE.Box3().setFromObject(root);
       if (Number.isFinite(box2.min.y)) root.position.y -= box2.min.y;
     }
 
+    // Keep skeleton HIDDEN in scene — only used for retargeting unless user toggles helper!
     root.traverse((obj) => {
       if (obj.isMesh && obj.material) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          m.transparent = true;
-          m.opacity = this.vsplatInstance ? 0.14 : 0.85;
-        }
+        for (const m of mats) { m.transparent = true; m.opacity = 0.25; }
       }
     });
     root.visible = this.skeletonVisible;
@@ -499,9 +435,9 @@ export class ImportManager {
       this.playClip(0);
     }
 
-    if (this.vsplatInstance) this._bindVsplatToSkeleton();
-
-    this.onStatus(`Skeleton loaded: ${name} (${this.skeletonRest.bones.length} bones)`);
+    // Register skeleton library onto Viggle engine if already created
+    await this._ensureEngineSkeletonLibrary();
+    this.onStatus(`Skeleton loaded (hidden): ${name} (${this.skeletonRest.bones.length} bones)`);
     return this.skeletonRest;
   }
 
@@ -515,27 +451,119 @@ export class ImportManager {
     this.vsplatGroup.rotation.y = this.skeletonYawOffset;
   }
 
+  /**
+   * Auto-initializes Viggle Engine/Scene skeleton library using skeleton.glb
+   * before calling Character.load(ctx, vsplatUrl).
+   */
+  async _ensureEngineSkeletonLibrary() {
+    const mod = SplatEngine || {};
+    const skelUrl = this.skeletonBlobUrl || this.skeletonUrl;
+    const skelBytes = this.skeletonBytes;
+    const logs = [];
+
+    // 1) Try binding a Viggle Scene/Engine context without hijacking our WebGLRenderer
+    const targetCtxs = [this.scene];
+    if (this.vsplatSceneCtx) targetCtxs.unshift(this.vsplatSceneCtx);
+    if (this.vsplatEngine) targetCtxs.unshift(this.vsplatEngine);
+
+    // 2) Try loading skeleton via any Skeleton / SkeletonLibrary / Character / Engine static method
+    const trySkel = async (label, fn) => {
+      try {
+        const res = await fn();
+        if (res !== undefined) {
+          logs.push(`OK: ${label}`);
+          return res;
+        }
+      } catch (e) {
+        logs.push(`FAIL: ${label} -> ${e?.message || e}`);
+      }
+      return undefined;
+    };
+
+    for (const [objName, obj] of [
+      ['mod', mod],
+      ['Character', mod.Character],
+      ['Engine', mod.Engine],
+      ['SplatEngine', mod.SplatEngine],
+      ['Skeleton', mod.Skeleton],
+      ['SkeletonLibrary', mod.SkeletonLibrary],
+      ['Scene', mod.Scene]
+    ]) {
+      if (!obj) continue;
+      const fnNames = [
+        'loadSkeletonLibrary',
+        'loadSkeleton',
+        'loadSkeletonGlb',
+        'setSkeletonLibrary',
+        'registerSkeleton',
+        'initSkeletonLibrary'
+      ];
+      for (const fnName of fnNames) {
+        if (typeof obj[fnName] !== 'function') continue;
+        // Try (targetCtx, url), (targetCtx, bytes), (url), (bytes)
+        for (const ctx of targetCtxs) {
+          if (skelUrl) {
+            const r = await trySkel(`${objName}.${fnName}(scene, skelUrl)`, () => obj[fnName](ctx, skelUrl));
+            if (r !== undefined) return { r, logs };
+          }
+          if (skelBytes) {
+            const r = await trySkel(`${objName}.${fnName}(scene, skelBytes)`, () => obj[fnName](ctx, skelBytes));
+            if (r !== undefined) return { r, logs };
+          }
+        }
+        if (skelUrl) {
+          const r = await trySkel(`${objName}.${fnName}(skelUrl)`, () => obj[fnName](skelUrl));
+          if (r !== undefined) return { r, logs };
+        }
+        if (skelBytes) {
+          const r = await trySkel(`${objName}.${fnName}(skelBytes)`, () => obj[fnName](skelBytes));
+          if (r !== undefined) return { r, logs };
+        }
+      }
+    }
+
+    // 3) Check instance methods on this.scene if Viggle attached an engine there
+    const attached = this.scene?.engine || this.scene?.userData?.engine || this.vsplatEngine;
+    if (attached) {
+      for (const fnName of ['loadSkeletonLibrary', 'loadSkeleton', 'loadSkeletonGlb', 'setSkeletonLibrary']) {
+        if (typeof attached[fnName] === 'function') {
+          if (skelUrl) {
+            const r = await trySkel(`attachedEngine.${fnName}(skelUrl)`, () => attached[fnName](skelUrl));
+            if (r !== undefined) return { r, logs };
+          }
+          if (skelBytes) {
+            const r = await trySkel(`attachedEngine.${fnName}(skelBytes)`, () => attached[fnName](skelBytes));
+            if (r !== undefined) return { r, logs };
+          }
+        }
+      }
+    }
+    return { r: undefined, logs };
+  }
+
   async loadVsplatFromFile(file) {
     if (!file) return null;
-    const bytes = (await file.arrayBuffer()).slice(0);
-    return this.loadVsplatFromBytes(bytes, file.name);
+    return this.loadVsplatFromBytes((await file.arrayBuffer()).slice(0), file.name);
   }
 
   async loadVsplatFromBytes(bytes, name = 'character.vsplat') {
-    this.vsplatBytes = bytes;
-    this.vsplatName = name;
-    this.onStatus(`Loading VSplat (${name})...`);
-
     const mod = SplatEngine || {};
-    const exportKeys = Object.keys(mod);
-    const diag = this.inspectSplatEngine();
+    this.onStatus(`Preparing skeleton library & loading ${name}...`);
+
+    // Ensure skeleton.glb is loaded in memory (hidden!) before loading VSplat
+    if (!this.skeletonBytes) {
+      try {
+        await this.loadSkeletonFromUrl(this.skeletonUrl);
+      } catch (e) {
+        console.warn('[VSplat] Could not auto-load skeleton.glb:', e.message);
+      }
+    }
+
+    const fullDiag = this.inspectSplatEngine();
+    const skelAttempt = await this._ensureEngineSkeletonLibrary();
     const errors = [];
 
-    const blob = new Blob([bytes], { type: 'application/octet-stream' });
-    const blobUrl = URL.createObjectURL(blob);
-
-    // Helper: try each candidate factory cleanly without passing bogus options
-    // that trigger internal undefined bodyParts / skeleton errors.
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
     let instance = null;
     let kind = '';
 
@@ -543,88 +571,56 @@ export class ImportManager {
       if (instance) return;
       try {
         const res = await fn();
-        if (res) {
-          instance = res;
-          kind = label;
-        }
+        if (res) { instance = res; kind = label; }
       } catch (err) {
         errors.push(`${label}: ${err?.message || err}`);
         console.warn(`[VSplat attempt "${label}" failed]`, err);
       }
     };
 
-    // Pattern 1: Viggle Character API (note: expects THREE.Scene or Viggle Scene, NOT a plain THREE.Group with {fileName})
-    if (mod.Character) {
-      if (typeof mod.Character.load === 'function') {
-        await tryAttempt('Character.load(scene, url)', () => mod.Character.load(this.scene, blobUrl));
-        await tryAttempt('Character.load(url)', () => mod.Character.load(blobUrl));
-      }
-      if (typeof mod.Character.fromBytes === 'function') {
-        await tryAttempt('Character.fromBytes(bytes)', () => mod.Character.fromBytes(bytes));
-      }
-      if (typeof mod.Character.fromUrl === 'function') {
-        await tryAttempt('Character.fromUrl(url)', () => mod.Character.fromUrl(blobUrl));
+    // Real Viggle signature: Character.load(scene, url) (NEVER call Character.load(url)!)
+    if (mod.Character && typeof mod.Character.load === 'function') {
+      await tryAttempt('Character.load(this.scene, blobUrl)', () => mod.Character.load(this.scene, blobUrl));
+      await tryAttempt('Character.load(this.scene, blobUrl, { skeleton })', () =>
+        mod.Character.load(this.scene, blobUrl, { skeleton: this.skeletonBlobUrl || this.skeletonUrl })
+      );
+      if (this.skeletonBytes) {
+        await tryAttempt('Character.load(this.scene, blobUrl, { skeletonBytes })', () =>
+          mod.Character.load(this.scene, blobUrl, { skeletonBytes: this.skeletonBytes })
+        );
       }
     }
 
-    // Pattern 2: Vsplat / VsplatModel / SplatCharacter / VsplatCharacter
-    for (const clsName of ['Vsplat', 'VsplatModel', 'VsplatMesh', 'SplatCharacter', 'VsplatCharacter', 'ViggleSplat', 'GaussianCharacter']) {
-      const Cls = mod[clsName];
-      if (!Cls) continue;
-      if (typeof Cls.load === 'function') {
-        await tryAttempt(`${clsName}.load(url)`, () => Cls.load(blobUrl));
-        await tryAttempt(`${clsName}.load(bytes)`, () => Cls.load(bytes));
-        await tryAttempt(`${clsName}.load(scene, url)`, () => Cls.load(this.scene, blobUrl));
-      }
-      if (typeof Cls.fromBuffer === 'function') {
-        await tryAttempt(`${clsName}.fromBuffer(bytes)`, () => Cls.fromBuffer(bytes));
-      }
-      if (typeof Cls.parse === 'function') {
-        await tryAttempt(`${clsName}.parse(bytes)`, () => Cls.parse(bytes));
-      }
-      if (typeof Cls === 'function') {
-        await tryAttempt(`new ${clsName}(bytes)`, async () => {
-          const obj = new Cls(bytes);
-          await obj.ready; await obj.initialized;
-          return obj;
-        });
-        await tryAttempt(`new ${clsName}({ url })`, async () => {
-          const obj = new Cls({ url: blobUrl, renderer: this.renderer });
-          await obj.ready; await obj.initialized;
-          return obj;
+    // Check if module exposes a scene/engine wrapper that accepts an existing THREE.Scene
+    for (const key of ['Engine', 'SplatEngine', 'Scene']) {
+      const C = mod[key];
+      if (!C) continue;
+      if (typeof C.attach === 'function' && !this.vsplatSceneCtx) {
+        await tryAttempt(`${key}.attach`, async () => {
+          const ctx = await C.attach(this.scene, this.renderer);
+          this.vsplatSceneCtx = ctx;
+          if (this.skeletonBlobUrl && typeof ctx.loadSkeletonLibrary === 'function') await ctx.loadSkeletonLibrary(this.skeletonBlobUrl);
+          if (this.skeletonBlobUrl && typeof ctx.loadSkeleton === 'function') await ctx.loadSkeleton(this.skeletonBlobUrl);
+          return mod.Character?.load ? await mod.Character.load(ctx, blobUrl) : null;
         });
       }
-    }
-
-    // Pattern 3: Standalone loader/parser functions
-    for (const fnName of ['loadVsplat', 'parseVsplat', 'loadCharacter', 'createVsplat', 'createCharacter', 'readVsplat']) {
-      const fn = mod[fnName];
-      if (typeof fn !== 'function') continue;
-      await tryAttempt(`${fnName}(bytes)`, () => fn(bytes));
-      await tryAttempt(`${fnName}(Uint8Array)`, () => fn(new Uint8Array(bytes)));
-      await tryAttempt(`${fnName}(url)`, () => fn(blobUrl));
-      await tryAttempt(`${fnName}(scene, url)`, () => fn(this.scene, blobUrl));
-    }
-
-    // Pattern 4: Fallback — try Spark SplatMesh ONLY if file is actually a standard SPZ/PLY/SPLAT renamed to .vsplat
-    if (!instance && SplatMesh && /\.spz$|\.ply$|\.splat$/i.test(name)) {
-      await tryAttempt('Spark.SplatMesh', async () => {
-        const s = new SplatMesh({ fileBytes: bytes, fileName: name, lod: true });
-        await s.initialized;
-        return s;
-      });
     }
 
     if (!instance) {
       URL.revokeObjectURL(blobUrl);
-      const summary = [
-        `Could not load "${name}" with @viggle/splat-engine-three.`,
-        errors.length ? `Attempt errors:\n  - ${errors.slice(0, 6).join('\n  - ')}` : 'No compatible loader method matched.',
-        `Export keys: [${exportKeys.join(', ')}]`,
-        `Tip: Check the VSplat Diagnostics box in the Tools panel (or paste the VSplat loader lines from your old teacher.js so we match the exact call).`
+      const report = [
+        `VSplat "${name}" could not finish loading.`,
+        '',
+        'Load attempts:',
+        ...errors.map((e) => `  - ${e}`),
+        '',
+        'Skeleton library attempts:',
+        ...(skelAttempt.logs.length ? skelAttempt.logs.map((l) => `  - ${l}`) : ['  - No skeleton loader method matched automatically.']),
+        '',
+        fullDiag
       ].join('\n');
-      this.onDiag(summary + '\n\n' + diag);
-      throw new Error(`VSplat load failed. Exports: ${exportKeys.slice(0, 8).join(', ')}. See Tools > Diagnostics.`);
+      this.onDiag(report);
+      throw new Error('VSplat needs skeleton library on engine — check Tools > Diagnostics box.');
     }
 
     this.unloadVsplat();
@@ -632,17 +628,10 @@ export class ImportManager {
     this.vsplatKind = kind;
     this._vsplatBlobUrl = blobUrl;
 
-    // Attach rendered object into our movable/resizable vsplatGroup
     const obj3d = instance.object3D || instance.mesh || instance.group || instance.root || (instance.isObject3D ? instance : null);
     if (obj3d && obj3d !== this.vsplatGroup) {
       if (obj3d.parent && obj3d.parent !== this.vsplatGroup) obj3d.parent.remove(obj3d);
       this.vsplatGroup.add(obj3d);
-    }
-
-    try {
-      this._bindVsplatToSkeleton();
-    } catch (bindErr) {
-      console.warn('[VSplat] Loaded, but skeleton bind skipped:', bindErr);
     }
 
     this.registerSceneItem({
@@ -652,24 +641,8 @@ export class ImportManager {
       object: this.vsplatGroup
     });
     this.selectItem('scene_vsplat');
-
     this.onStatus(`VSplat loaded (${name}) via ${kind}`);
     return instance;
-  }
-
-  _bindVsplatToSkeleton() {
-    if (!this.vsplatInstance || !this.skeletonRoot) return;
-    this.skeletonRoot.traverse((obj) => {
-      if (obj.isMesh && obj.material) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) { m.transparent = true; m.opacity = 0.14; }
-      }
-    });
-    if (typeof this.vsplatInstance.bindSkeleton === 'function') {
-      this.vsplatInstance.bindSkeleton(this.skeletonRoot);
-    } else if (typeof this.vsplatInstance.setSkeleton === 'function') {
-      this.vsplatInstance.setSkeleton(this.skeletonRest?.bones?.map((b) => b.bone) || []);
-    }
   }
 
   unloadVsplat() {
@@ -680,10 +653,7 @@ export class ImportManager {
       this.vsplatInstance = null;
       this.unregisterSceneItem('scene_vsplat');
     }
-    if (this._vsplatBlobUrl) {
-      URL.revokeObjectURL(this._vsplatBlobUrl);
-      this._vsplatBlobUrl = null;
-    }
+    if (this._vsplatBlobUrl) { URL.revokeObjectURL(this._vsplatBlobUrl); this._vsplatBlobUrl = null; }
   }
 
   // --------------------------------------------------------------------------
@@ -691,29 +661,18 @@ export class ImportManager {
   // --------------------------------------------------------------------------
   async loadAnimationFromFile(file) {
     if (!file) return null;
-    const bytes = (await file.arrayBuffer()).slice(0);
-    return this.loadAnimationFromBytes(bytes, file.name);
+    return this.loadAnimationFromBytes((await file.arrayBuffer()).slice(0), file.name);
   }
 
   async loadAnimationFromBytes(bytes, fileName = 'anim.fbx') {
-    if (!this.skeletonRoot || !this.skeletonRest) {
-      throw new Error('Load skeleton.glb before importing an animation.');
-    }
+    if (!this.skeletonRoot || !this.skeletonRest) await this.loadSkeletonFromUrl(this.skeletonUrl);
     const lower = fileName.toLowerCase();
-    let srcRoot = null;
-    let clips = [];
-
-    if (lower.endsWith('.fbx')) {
-      srcRoot = this.fbxLoader.parse(bytes.slice(0), '');
-      clips = srcRoot.animations || [];
-    } else {
-      const gltf = await new Promise((resolve, reject) => {
-        this.gltfLoader.parse(bytes.slice(0), '', resolve, reject);
-      });
-      srcRoot = gltf.scene;
-      clips = gltf.animations || [];
+    let srcRoot = null, clips = [];
+    if (lower.endsWith('.fbx')) { srcRoot = this.fbxLoader.parse(bytes.slice(0), ''); clips = srcRoot.animations || []; }
+    else {
+      const gltf = await new Promise((res, rej) => this.gltfLoader.parse(bytes.slice(0), '', res, rej));
+      srcRoot = gltf.scene; clips = gltf.animations || [];
     }
-
     if (!clips.length) throw new Error(`No animation clips found inside ${fileName}`);
 
     if (this.sourceAnimUrl) URL.revokeObjectURL(this.sourceAnimUrl);
@@ -729,75 +688,46 @@ export class ImportManager {
   }
 
   retargetClipToSkeleton(clip, srcRoot) {
-    const srcRest = captureRestPose(srcRoot);
-    const dstRest = this.skeletonRest;
+    const srcRest = captureRestPose(srcRoot), dstRest = this.skeletonRest;
     const scaleFactor = THREE.MathUtils.clamp(dstRest.hipsHeight / Math.max(0.1, srcRest.hipsHeight), 0.001, 20.0);
-
-    const tracksBySrc = new Map();
-    for (const track of clip.tracks) {
-      const dot = track.name.lastIndexOf('.');
-      if (dot < 0) continue;
-      const nodeName = track.name.slice(0, dot);
-      if (!tracksBySrc.has(nodeName)) tracksBySrc.set(nodeName, true);
-    }
-
+    const tracksBySrc = new Set();
+    for (const track of clip.tracks) { const dot = track.name.lastIndexOf('.'); if (dot >= 0) tracksBySrc.add(track.name.slice(0, dot)); }
     const pairs = [];
     for (const [srcName, srcEntry] of srcRest.byName.entries()) {
       const dstEntry = dstRest.byKey.get(srcEntry.key) || dstRest.byName.get(srcName);
       if (dstEntry && tracksBySrc.has(srcName)) pairs.push({ srcEntry, dstEntry });
     }
-
-    const sampleRate = 30;
-    const duration = Math.max(0.033, clip.duration);
+    const sampleRate = 30, duration = Math.max(0.033, clip.duration);
     const frameCount = Math.min(900, Math.max(2, Math.ceil(duration * sampleRate) + 1));
     const sampleTimes = new Float32Array(frameCount);
     for (let i = 0; i < frameCount; i++) sampleTimes[i] = (i / (frameCount - 1)) * duration;
 
-    const srcMixer = new THREE.AnimationMixer(srcRoot);
-    srcMixer.clipAction(clip).play();
-
+    const srcMixer = new THREE.AnimationMixer(srcRoot); srcMixer.clipAction(clip).play();
     const rotBuffers = pairs.map(() => new Float32Array(frameCount * 4));
     const hipsPair = pairs.find((p) => p.dstEntry.key === 'hips') || null;
     const hipsPosBuf = hipsPair ? new Float32Array(frameCount * 3) : null;
-
-    const srcAnimQ = new THREE.Quaternion();
-    const srcWorldDelta = new THREE.Quaternion();
-    const dstNewWorldQ = new THREE.Quaternion();
-    const dstNewLocalQ = new THREE.Quaternion();
-    const tmpPos = new THREE.Vector3();
+    const sQ = new THREE.Quaternion(), sDelta = new THREE.Quaternion(), dWorld = new THREE.Quaternion(), dLocal = new THREE.Quaternion(), tmpPos = new THREE.Vector3();
 
     for (let fi = 0; fi < frameCount; fi++) {
-      srcMixer.setTime(sampleTimes[fi]);
-      srcRoot.updateMatrixWorld(true);
+      srcMixer.setTime(sampleTimes[fi]); srcRoot.updateMatrixWorld(true);
       for (let pi = 0; pi < pairs.length; pi++) {
         const { srcEntry, dstEntry } = pairs[pi];
-        srcEntry.bone.getWorldQuaternion(srcAnimQ);
-        srcWorldDelta.copy(srcAnimQ).multiply(srcEntry.restWorldQuatInv);
-        dstNewWorldQ.copy(srcWorldDelta).multiply(dstEntry.restWorldQuat);
-        dstNewLocalQ.copy(dstEntry.parentWorldQuatInv).multiply(dstNewWorldQ).normalize();
-        const off = fi * 4;
-        rotBuffers[pi][off] = dstNewLocalQ.x;
-        rotBuffers[pi][off + 1] = dstNewLocalQ.y;
-        rotBuffers[pi][off + 2] = dstNewLocalQ.z;
-        rotBuffers[pi][off + 3] = dstNewLocalQ.w;
+        srcEntry.bone.getWorldQuaternion(sQ);
+        sDelta.copy(sQ).multiply(srcEntry.restWorldQuatInv);
+        dWorld.copy(sDelta).multiply(dstEntry.restWorldQuat);
+        dLocal.copy(dstEntry.parentWorldQuatInv).multiply(dWorld).normalize();
+        const o = fi * 4;
+        rotBuffers[pi][o] = dLocal.x; rotBuffers[pi][o + 1] = dLocal.y; rotBuffers[pi][o + 2] = dLocal.z; rotBuffers[pi][o + 3] = dLocal.w;
       }
       if (hipsPair && hipsPosBuf) {
         hipsPair.srcEntry.bone.getWorldPosition(tmpPos);
         tmpPos.sub(hipsPair.srcEntry.restWorldPos).multiplyScalar(scaleFactor).add(hipsPair.dstEntry.restLocalPos);
-        const off = fi * 3;
-        hipsPosBuf[off] = tmpPos.x; hipsPosBuf[off + 1] = tmpPos.y; hipsPosBuf[off + 2] = tmpPos.z;
+        const o = fi * 3; hipsPosBuf[o] = tmpPos.x; hipsPosBuf[o + 1] = tmpPos.y; hipsPosBuf[o + 2] = tmpPos.z;
       }
     }
-
-    srcMixer.stopAllAction();
-    srcMixer.uncacheRoot(srcRoot);
-
-    const outTracks = pairs.map((p, pi) =>
-      new THREE.QuaternionKeyframeTrack(`${p.dstEntry.name}.quaternion`, sampleTimes, rotBuffers[pi])
-    );
-    if (hipsPair && hipsPosBuf) {
-      outTracks.push(new THREE.VectorKeyframeTrack(`${hipsPair.dstEntry.name}.position`, sampleTimes, hipsPosBuf));
-    }
+    srcMixer.stopAllAction(); srcMixer.uncacheRoot(srcRoot);
+    const outTracks = pairs.map((p, pi) => new THREE.QuaternionKeyframeTrack(`${p.dstEntry.name}.quaternion`, sampleTimes, rotBuffers[pi]));
+    if (hipsPair && hipsPosBuf) outTracks.push(new THREE.VectorKeyframeTrack(`${hipsPair.dstEntry.name}.position`, sampleTimes, hipsPosBuf));
     return new THREE.AnimationClip(clip.name + '_retargeted', duration, outTracks);
   }
 
@@ -808,24 +738,16 @@ export class ImportManager {
     this.activeAction = this.vsplatMixer.clipAction(clip);
     this.activeAction.reset().fadeIn(0.2).play();
     this.animPlaying = true;
-    if (typeof this.vsplatInstance?.playAnimation === 'function') {
-      try { this.vsplatInstance.playAnimation(clip.name, { loop: true }); } catch (_) {}
-    }
+    if (typeof this.vsplatInstance?.playAnimation === 'function') try { this.vsplatInstance.playAnimation(clip.name, { loop: true }); } catch (_) {}
   }
 
-  setAnimPlaying(playing) {
-    this.animPlaying = !!playing;
-    if (this.activeAction) this.activeAction.paused = !this.animPlaying;
-  }
+  setAnimPlaying(playing) { this.animPlaying = !!playing; if (this.activeAction) this.activeAction.paused = !this.animPlaying; }
 
   resetCharacterPose() {
     if (!this.skeletonRest) return;
     if (this.vsplatMixer) this.vsplatMixer.stopAllAction();
     this.activeAction = null;
-    for (const entry of this.skeletonRest.bones) {
-      entry.bone.position.copy(entry.restLocalPos);
-      entry.bone.quaternion.copy(entry.restLocalQuat);
-    }
+    for (const entry of this.skeletonRest.bones) { entry.bone.position.copy(entry.restLocalPos); entry.bone.quaternion.copy(entry.restLocalQuat); }
     this.skeletonRoot.updateMatrixWorld(true);
     this._pushBonePoseToVsplat();
   }
@@ -843,123 +765,62 @@ export class ImportManager {
   // 5. UNIFIED SCENE ITEM SELECTION / RESIZE / ROTATE / DELETE
   // --------------------------------------------------------------------------
   registerSceneItem({ id, label, type, object, entity = null }) {
-    this.sceneItems.set(id, {
-      id,
-      label,
-      type,
-      object,
-      entity,
-      defaultPos: object.position.clone(),
-      defaultQuat: object.quaternion.clone(),
-      defaultScale: object.scale.clone()
-    });
+    this.sceneItems.set(id, { id, label, type, object, entity, defaultPos: object.position.clone(), defaultQuat: object.quaternion.clone(), defaultScale: object.scale.clone() });
     this.onSceneChange();
   }
-
   unregisterSceneItem(id) {
     if (!this.sceneItems.has(id)) return;
     this.sceneItems.delete(id);
-    if (this.selectedId === id) {
-      this.selectedId = null;
-      this.moveSelectedMode = false;
-      this._selHelper.visible = false;
-    }
+    if (this.selectedId === id) { this.selectedId = null; this.moveSelectedMode = false; this._selHelper.visible = false; }
     this.onSceneChange();
   }
-
-  getSelectableItems() {
-    return Array.from(this.sceneItems.values());
-  }
-
-  selectItem(id) {
-    if (id && !this.sceneItems.has(id)) id = null;
-    this.selectedId = id;
-    if (!id) this.moveSelectedMode = false;
-    this.onSceneChange();
-    return this.getSelectedItem();
-  }
-
-  getSelectedItem() {
-    return this.selectedId ? this.sceneItems.get(this.selectedId) || null : null;
-  }
-
-  setMoveSelectedMode(enabled) {
-    this.moveSelectedMode = !!enabled && !!this.getSelectedItem();
-    this.onSceneChange();
-    return this.moveSelectedMode;
-  }
+  getSelectableItems() { return Array.from(this.sceneItems.values()); }
+  selectItem(id) { if (id && !this.sceneItems.has(id)) id = null; this.selectedId = id; if (!id) this.moveSelectedMode = false; this.onSceneChange(); return this.getSelectedItem(); }
+  getSelectedItem() { return this.selectedId ? this.sceneItems.get(this.selectedId) || null : null; }
+  setMoveSelectedMode(enabled) { this.moveSelectedMode = !!enabled && !!this.getSelectedItem(); this.onSceneChange(); return this.moveSelectedMode; }
 
   scaleSelected(factor) {
-    const item = this.getSelectedItem();
-    if (!item?.object) return false;
-    const next = THREE.MathUtils.clamp(item.object.scale.x * factor, 0.12, 6.0);
-    item.object.scale.setScalar(next);
+    const item = this.getSelectedItem(); if (!item?.object) return false;
+    item.object.scale.setScalar(THREE.MathUtils.clamp(item.object.scale.x * factor, 0.12, 6.0));
     item.object.updateMatrixWorld(true);
     if (item.type === 'spz') this.syncSpzTransformFromObject();
-    if (item.entity?.group?.userData) item.entity.group.userData._handCol = null;
     return true;
   }
-
   rotateSelectedY(deg) {
-    const item = this.getSelectedItem();
-    if (!item?.object) return false;
-    item.object.rotateY(THREE.MathUtils.degToRad(deg));
-    item.object.updateMatrixWorld(true);
+    const item = this.getSelectedItem(); if (!item?.object) return false;
+    item.object.rotateY(THREE.MathUtils.degToRad(deg)); item.object.updateMatrixWorld(true);
     if (item.type === 'spz') this.syncSpzTransformFromObject();
     if (item.type === 'vsplat') this.skeletonYawOffset = item.object.rotation.y;
     return true;
   }
-
   resetSelected() {
-    const item = this.getSelectedItem();
-    if (!item?.object) return false;
-    item.object.position.copy(item.defaultPos);
-    item.object.quaternion.copy(item.defaultQuat);
-    item.object.scale.copy(item.defaultScale);
+    const item = this.getSelectedItem(); if (!item?.object) return false;
+    item.object.position.copy(item.defaultPos); item.object.quaternion.copy(item.defaultQuat); item.object.scale.copy(item.defaultScale);
     item.object.updateMatrixWorld(true);
     if (item.type === 'spz') this.syncSpzTransformFromObject();
-    if (item.entity) {
-      item.entity.floatingUntilGrab = true;
-      item.entity.physics.vel.set(0, 0, 0);
-      item.entity.physics.angVel.set(0, 0, 0);
-    }
+    if (item.entity) { item.entity.floatingUntilGrab = true; item.entity.physics.vel.set(0, 0, 0); item.entity.physics.angVel.set(0, 0, 0); }
     return true;
   }
-
   deleteSelected(onRemoveEntity) {
-    const item = this.getSelectedItem();
-    if (!item) return false;
-    if (item.type === 'spz') {
-      this.unloadSpz();
-      return true;
-    }
-    if (item.type === 'vsplat') {
-      this.unloadVsplat();
-      return true;
-    }
-    if (item.entity) {
-      if (item.entity.group?.parent) item.entity.group.parent.remove(item.entity.group);
-      onRemoveEntity?.(item.entity);
-      this.unregisterSceneItem(item.id);
-      return true;
-    }
+    const item = this.getSelectedItem(); if (!item) return false;
+    if (item.type === 'spz') { this.unloadSpz(); return true; }
+    if (item.type === 'vsplat') { this.unloadVsplat(); return true; }
+    if (item.entity) { if (item.entity.group?.parent) item.entity.group.parent.remove(item.entity.group); onRemoveEntity?.(item.entity); this.unregisterSceneItem(item.id); return true; }
     return false;
   }
 
   // --------------------------------------------------------------------------
-  // 6. GLB MODEL IMPORTER & SPAWNABLE CATALOG (WITH FAST ANALYTIC COLLIDERS!)
+  // 6. GLB MODEL CATALOG & ANALYTIC COLLIDER SPAWNER
   // --------------------------------------------------------------------------
   async importGlbToCatalog(file) {
     if (!file) return null;
+    const gltf = await new Promise((res, rej) => this.gltfLoader.parse((file.arrayBuffer ? null : ''), '', res, rej));
+    void gltf;
     const bytes = (await file.arrayBuffer()).slice(0);
-    const gltf = await new Promise((resolve, reject) => {
-      this.gltfLoader.parse(bytes, '', resolve, reject);
-    });
-    const template = gltf.scene;
+    const parsed = await new Promise((res, rej) => this.gltfLoader.parse(bytes, '', res, rej));
     const cleanLabel = file.name.replace(/\.glb$/i, '').slice(0, 16);
     const id = 'glb_' + cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + this.modelCatalog.size;
-
-    this.modelCatalog.set(id, { id, label: cleanLabel, template, targetSize: 0.36 });
+    this.modelCatalog.set(id, { id, label: cleanLabel, template: parsed.scene, targetSize: 0.36 });
     this.onCatalogChange();
     this.onStatus(`Added "${cleanLabel}" to VR Toolbar!`);
     return id;
@@ -972,106 +833,55 @@ export class ImportManager {
       { id: 'builtin_cylinder', label: 'Cylinder', builtin: true },
       { id: 'builtin_torus', label: 'Torus', builtin: true }
     ];
-    const customs = Array.from(this.modelCatalog.values()).map((e) => ({
-      id: e.id,
-      label: e.label,
-      builtin: false
-    }));
-    return [...builtins, ...customs];
+    return [...builtins, ...Array.from(this.modelCatalog.values()).map((e) => ({ id: e.id, label: e.label, builtin: false }))];
   }
 
   spawnEntity(id, position, { floating = true } = {}) {
-    const group = new THREE.Group();
-    const seq = this._entitySeq++;
+    const group = new THREE.Group(), seq = this._entitySeq++;
     group.name = `SPAWN_${id}_${seq}`;
-
-    let label = id;
-    let mass = 1.0;
-    let collider = null;
+    let label = id, mass = 1.0, collider = null;
 
     if (id === 'builtin_sphere') {
       const r = 0.095;
-      const mat = new THREE.MeshStandardMaterial({ map: this.sphereTex, roughness: 0.25, metalness: 0.12 });
-      const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 20), mat);
-      group.add(mesh);
-      label = `Sphere #${seq}`;
-      mass = 0.75;
-      collider = { kind: 'sphere', radius: r };
+      group.add(new THREE.Mesh(new THREE.SphereGeometry(r, 28, 20), new THREE.MeshStandardMaterial({ map: this.sphereTex, roughness: 0.25, metalness: 0.12 })));
+      label = `Sphere #${seq}`; mass = 0.75; collider = { kind: 'sphere', radius: r };
     } else if (id === 'builtin_cube') {
       const s = 0.17;
-      const mat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35, metalness: 0.15 });
-      group.add(new THREE.Mesh(new THREE.BoxGeometry(s, s, s), mat));
-      label = `Cube #${seq}`;
-      mass = 1.1;
-      collider = { kind: 'box', half: new THREE.Vector3(s * 0.5, s * 0.5, s * 0.5) };
+      group.add(new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35, metalness: 0.15 })));
+      label = `Cube #${seq}`; mass = 1.1; collider = { kind: 'box', half: new THREE.Vector3(s * 0.5, s * 0.5, s * 0.5) };
     } else if (id === 'builtin_cylinder') {
       const r = 0.072, h = 0.21;
-      const mat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.32, metalness: 0.2 });
-      group.add(new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 24), mat));
-      label = `Cylinder #${seq}`;
-      mass = 0.95;
-      collider = { kind: 'cylinder', radius: r, halfH: h * 0.5 };
+      group.add(new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 24), new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.32, metalness: 0.2 })));
+      label = `Cylinder #${seq}`; mass = 0.95; collider = { kind: 'cylinder', radius: r, halfH: h * 0.5 };
     } else if (id === 'builtin_torus') {
       const majorR = 0.095, tubeR = 0.032;
-      const mat = new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.28, metalness: 0.35 });
-      group.add(new THREE.Mesh(new THREE.TorusGeometry(majorR, tubeR, 16, 32), mat));
-      label = `Torus #${seq}`;
-      mass = 0.7;
-      collider = { kind: 'torus', majorR, tubeR };
+      group.add(new THREE.Mesh(new THREE.TorusGeometry(majorR, tubeR, 16, 32), new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.28, metalness: 0.35 })));
+      label = `Torus #${seq}`; mass = 0.7; collider = { kind: 'torus', majorR, tubeR };
     } else {
-      const entry = this.modelCatalog.get(id);
-      if (!entry) return null;
-      const clone = entry.template.clone(true);
-      clone.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(clone);
-      let half = new THREE.Vector3(0.14, 0.14, 0.14);
+      const entry = this.modelCatalog.get(id); if (!entry) return null;
+      const clone = entry.template.clone(true); clone.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(clone), half = new THREE.Vector3(0.14, 0.14, 0.14);
       if (!box.isEmpty()) {
-        const sz = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        box.getSize(sz);
-        box.getCenter(center);
-        const maxDim = Math.max(sz.x, sz.y, sz.z, 0.001);
-        const scale = entry.targetSize / maxDim;
-        clone.scale.multiplyScalar(scale);
-        clone.position.sub(center.multiplyScalar(scale));
-        half.copy(sz).multiplyScalar(scale * 0.5);
+        const sz = new THREE.Vector3(), center = new THREE.Vector3(); box.getSize(sz); box.getCenter(center);
+        const scale = entry.targetSize / Math.max(sz.x, sz.y, sz.z, 0.001);
+        clone.scale.multiplyScalar(scale); clone.position.sub(center.multiplyScalar(scale)); half.copy(sz).multiplyScalar(scale * 0.5);
       }
-      group.add(clone);
-      label = `${entry.label} #${seq}`;
-      mass = 1.25;
-      collider = { kind: 'box', half };
+      group.add(clone); label = `${entry.label} #${seq}`; mass = 1.25; collider = { kind: 'box', half };
     }
 
-    if (position) {
-      group.position.copy(position);
-    } else {
+    if (position) group.position.copy(position);
+    else {
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-      const head = new THREE.Vector3();
-      this.camera.getWorldPosition(head);
-      group.position.copy(head).addScaledVector(fwd, 0.62);
-      group.position.y = Math.max(0.45, Math.min(1.6, group.position.y - 0.12));
+      const head = new THREE.Vector3(); this.camera.getWorldPosition(head);
+      group.position.copy(head).addScaledVector(fwd, 0.62); group.position.y = Math.max(0.45, Math.min(1.6, group.position.y - 0.12));
     }
 
     this.scene.add(group);
     const entity = {
-      id: group.name,
-      label,
-      group,
-      collider,
-      grabbable: true,
-      isHeld: false,
-      heldBy: null,
-      floatingUntilGrab: floating,
-      physics: {
-        enabled: true,
-        gravity: !floating,
-        mass,
-        vel: new THREE.Vector3(),
-        angVel: new THREE.Vector3()
-      },
+      id: group.name, label, group, collider, grabbable: true, isHeld: false, heldBy: null, floatingUntilGrab: floating,
+      physics: { enabled: true, gravity: !floating, mass, vel: new THREE.Vector3(), angVel: new THREE.Vector3() },
       meta: { isStatic: false, defaultGravity: true, defaultPhysicsEnabled: true }
     };
-
     this.registerSceneItem({ id: entity.id, label, type: 'model', object: group, entity });
     return entity;
   }
@@ -1080,52 +890,27 @@ export class ImportManager {
   // 7. PER-FRAME UPDATE
   // --------------------------------------------------------------------------
   update(dt, elapsed) {
-    if (this.spark) {
-      this.spark.preUpdate = !this.renderer.xr.isPresenting;
-    }
-
-    if (this.vsplatMixer && this.activeAction && this.animPlaying) {
-      this.vsplatMixer.update(dt * this.animSpeed);
-    } else if (this.skeletonRest && !this.activeAction) {
-      const breath = Math.sin(elapsed * 2.0) * 0.032;
-      const spine = this.skeletonRest.byKey.get('spine1') || this.skeletonRest.byKey.get('spine');
-      const lArm = this.skeletonRest.byKey.get('leftUpperArm');
-      const rArm = this.skeletonRest.byKey.get('rightUpperArm');
-      if (spine) { spine.bone.quaternion.copy(spine.restLocalQuat); spine.bone.rotateX(breath * 0.45); }
-      if (lArm) { lArm.bone.quaternion.copy(lArm.restLocalQuat); lArm.bone.rotateZ(0.06 + breath * 0.6); }
-      if (rArm) { rArm.bone.quaternion.copy(rArm.restLocalQuat); rArm.bone.rotateZ(-0.06 - breath * 0.6); }
-    }
-
+    if (this.spark) this.spark.preUpdate = !this.renderer.xr.isPresenting;
+    if (this.vsplatMixer && this.activeAction && this.animPlaying) this.vsplatMixer.update(dt * this.animSpeed);
     if (this.skeletonRoot && this.vsplatInstance) {
       this.skeletonRoot.updateMatrixWorld(true);
       this._pushBonePoseToVsplat();
       this.vsplatInstance.update?.(dt, elapsed);
     }
-
-    // Update selection wireframe helper
     const sel = this.getSelectedItem();
     if (sel?.object?.parent) {
       this._selBox.setFromObject(sel.object);
       if (!this._selBox.isEmpty()) {
         this._selHelper.visible = true;
         this._selHelper.material.color.setHex(this.moveSelectedMode ? 0x22c55e : 0x38bdf8);
-      } else {
-        this._selHelper.visible = false;
-      }
-    } else {
-      this._selHelper.visible = false;
-    }
+      } else this._selHelper.visible = false;
+    } else this._selHelper.visible = false;
   }
 
   dispose() {
-    this.unloadSpz();
-    this.unloadVsplat();
+    this.unloadSpz(); this.unloadVsplat();
     if (this._selHelper.parent) this._selHelper.parent.remove(this._selHelper);
-    if (this.spark) {
-      this.scene.remove(this.spark);
-      this.spark.dispose?.();
-      this.spark = null;
-    }
+    if (this.spark) { this.scene.remove(this.spark); this.spark.dispose?.(); this.spark = null; }
     this.sphereTex.dispose();
   }
 }
