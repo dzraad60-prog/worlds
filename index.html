@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <title>WebXR SPZ + VSplat + Hand Grab Sandbox</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #0b1118; color: #eef4fa; font: 13px system-ui, -apple-system, sans-serif;
+    }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+
+    #hudBar {
+      position: fixed; z-index: 10; top: 12px; left: 12px; right: 12px;
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; pointer-events: none;
+    }
+    #hudBar > * { pointer-events: auto; }
+    .pillBtn {
+      padding: 8px 13px; border: 1px solid rgba(255,255,255,0.28); border-radius: 999px;
+      background: rgba(15, 29, 46, 0.88); color: #fff; cursor: pointer; font-weight: 600;
+      backdrop-filter: blur(8px); font-size: 12px;
+    }
+    .pillBtn:hover { background: rgba(30, 56, 86, 0.94); }
+    .pillBtn.active { background: #0f766e; border-color: #5eead4; }
+    .pillBtn.ar { border-color: #38bdf8; }
+    .pillBtn:disabled { opacity: 0.45; cursor: not-allowed; }
+    #statusBadge {
+      padding: 6px 12px; border-radius: 999px; background: rgba(9, 17, 26, 0.84);
+      border: 1px solid rgba(255,255,255,0.16); font-size: 12px; color: #7ce3c4;
+      max-width: 46vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+
+    #panel {
+      position: fixed; z-index: 11; top: 56px; left: 12px;
+      width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 72px);
+      overflow: auto; padding: 13px; border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 12px; background: rgba(12, 20, 30, 0.93); backdrop-filter: blur(12px);
+    }
+    #panel.hidden { display: none; }
+    h3 { margin: 0 0 8px; font-size: 13px; color: #38bdf8; letter-spacing: 0.02em; text-transform: uppercase; }
+    label { display: block; margin: 7px 0 3px; color: #9db0c4; font-size: 11px; }
+    input[type=file], select {
+      width: 100%; padding: 6px 7px; border-radius: 7px;
+      border: 1px solid rgba(255,255,255,0.2); background: #070d14; color: #fff; font-size: 12px;
+    }
+    input[type=range] { width: 100%; accent-color: #38bdf8; }
+    button {
+      padding: 7px 9px; border: 1px solid rgba(255,255,255,0.22); border-radius: 7px;
+      background: #1a2d42; color: #fff; cursor: pointer; font-size: 12px;
+    }
+    button:hover { background: #26415e; }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+    .row button { flex: 1; }
+    .rangeRow {
+      display: grid; grid-template-columns: 88px 1fr 48px;
+      gap: 6px; align-items: center; font-size: 11px; color: #b4c4d4; margin-top: 5px;
+    }
+    .checkRow {
+      display: flex; align-items: center; gap: 7px; margin-top: 7px;
+      color: #cbd5e1; font-size: 12px; cursor: pointer;
+    }
+    .checkRow input { width: auto; margin: 0; }
+    hr { border: 0; border-top: 1px solid rgba(255,255,255,0.12); margin: 12px 0; }
+
+    #toast {
+      position: fixed; z-index: 20; left: 50%; bottom: 18px; transform: translateX(-50%);
+      padding: 8px 14px; border-radius: 999px; background: rgba(15, 29, 46, 0.94);
+      border: 1px solid rgba(56, 189, 248, 0.45); color: #e2e8f0; font-size: 12px;
+      pointer-events: none; opacity: 0; transition: opacity 0.2s ease;
+    }
+    #toast.show { opacity: 1; }
+    #fatal {
+      position: fixed; z-index: 30; left: 10px; right: 10px; bottom: 10px;
+      max-height: 28vh; overflow: auto; padding: 10px; border-radius: 9px;
+      border: 1px solid #f87171; background: rgba(38, 12, 18, 0.94); color: #fecaca;
+      font: 11px/1.4 monospace; white-space: pre-wrap; display: none;
+    }
+  </style>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.0/examples/jsm/",
+        "@sparkjsdev/spark": "https://sparkjs.dev/releases/spark/2.4.0/spark.module.js",
+        "@viggle/splat-engine-three": "https://esm.sh/@viggle/splat-engine-three@0.12.0?external=three"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <div id="toast"></div>
+  <div id="fatal"></div>
+
+  <div id="hudBar">
+    <button id="panelToggleBtn" class="pillBtn" type="button">☰ Tools</button>
+    <button id="enterVRBtn" class="pillBtn" type="button">Enter VR</button>
+    <button id="enterARBtn" class="pillBtn ar" type="button">Enter AR</button>
+    <button id="vrToolbarBtn" class="pillBtn" type="button">VR Toolbar</button>
+    <button id="spawnSphereBtn" class="pillBtn" type="button">+ Test Sphere</button>
+    <span id="statusBadge">Booting...</span>
+  </div>
+
+  <section id="panel" class="hidden">
+    <h3>1. SPZ Scene &amp; Lite Performance</h3>
+    <label>Load .spz / .ply / .splat</label>
+    <input id="spzFile" type="file" accept=".spz,.ply,.splat">
+    <div class="row">
+      <button id="loadSpzBtn" type="button">Load SPZ</button>
+      <button id="flipSpzBtn" type="button">Flip SPZ</button>
+      <button id="snapSpzBtn" type="button">Floor Y=0</button>
+    </div>
+
+    <label>Spark Lite Preset</label>
+    <select id="presetSelect">
+      <option value="ultra-lite">Ultra-Lite (Quest Max FPS)</option>
+      <option value="lite" selected>Lite (Recommended for Quest / Mobile)</option>
+      <option value="balanced">Balanced (Desktop / High Quality)</option>
+    </select>
+
+    <div class="rangeRow"><span>Splat Budget</span><input id="cfgSplats" type="range" min="60000" max="600000" step="20000" value="260000"><span id="cfgSplatsVal">260k</span></div>
+    <div class="rangeRow"><span>Max Radius</span><input id="cfgRadius" type="range" min="20" max="110" step="2" value="56"><span id="cfgRadiusVal">56</span></div>
+    <div class="rangeRow"><span>Sort ms</span><input id="cfgSort" type="range" min="10" max="100" step="2" value="36"><span id="cfgSortVal">36</span></div>
+    <div class="rangeRow"><span>Max SH</span><input id="cfgSh" type="range" min="0" max="2" step="1" value="1"><span id="cfgShVal">1</span></div>
+
+    <div class="rangeRow"><span>SPZ X</span><input id="spzX" type="range" min="-5" max="5" step="0.05" value="0"><span id="spzXVal">0.00</span></div>
+    <div class="rangeRow"><span>SPZ Y</span><input id="spzY" type="range" min="-4" max="4" step="0.05" value="0"><span id="spzYVal">0.00</span></div>
+    <div class="rangeRow"><span>SPZ Z</span><input id="spzZ" type="range" min="-5" max="5" step="0.05" value="0"><span id="spzZVal">0.00</span></div>
+    <div class="rangeRow"><span>SPZ Yaw°</span><input id="spzRotY" type="range" min="-180" max="180" step="2" value="0"><span id="spzRotYVal">0°</span></div>
+    <div class="rangeRow"><span>SPZ Scale</span><input id="spzScale" type="range" min="0.25" max="3" step="0.05" value="1"><span id="spzScaleVal">1.00</span></div>
+
+    <hr>
+    <h3>2. VSplat &amp; Retargeting System</h3>
+    <label>Character .vsplat / .spz</label>
+    <input id="vsplatFile" type="file" accept=".vsplat,.spz">
+    <label>Animation to Retarget (.fbx / .glb)</label>
+    <input id="animFile" type="file" accept=".fbx,.glb">
+    <label>Override Skeleton (default: assets/models/skeleton.glb)</label>
+    <input id="skeletonFile" type="file" accept=".glb,model/gltf-binary">
+    <div class="row">
+      <button id="loadVsplatBtn" type="button">Load VSplat</button>
+      <button id="loadAnimBtn" type="button">Retarget Anim</button>
+    </div>
+    <div class="row">
+      <button id="animPlayBtn" type="button">Pause / Play</button>
+      <button id="resetPoseBtn" type="button">Reset Pose</button>
+      <button id="turnCharBtn" type="button">Yaw +90°</button>
+    </div>
+    <label class="checkRow"><input id="skelVisChk" type="checkbox" checked> Show skeleton helper</label>
+
+    <hr>
+    <h3>3. VR Toolbar Models &amp; Hands</h3>
+    <label>Import .glb into VR Toolbar Spawn List</label>
+    <input id="catalogGlbFile" type="file" accept=".glb,model/gltf-binary">
+    <div class="row">
+      <button id="addGlbBtn" type="button">Add to VR Toolbar</button>
+      <button id="clearObjsBtn" type="button">Clear Objects</button>
+    </div>
+    <label class="checkRow"><input id="gravityChk" type="checkbox" checked> Enable gravity &amp; floor bounce</label>
+    <label class="checkRow"><input id="armsChk" type="checkbox" checked> Enable rigged arms (assets/models/arms.glb)</label>
+    <div class="row">
+      <button id="resetSphereBtn" type="button">Reset Test Sphere</button>
+      <button id="exitXrBtn" type="button">Exit VR/AR</button>
+    </div>
+    <div style="margin-top:8px;color:#94a3b8;font-size:11px;line-height:1.45;">
+      Inside VR/AR: look at your open left palm and tap the blue circle with your right index finger (or press X on the left controller) to summon the VR Toolbar.
+    </div>
+  </section>
+
+  <script>
+    window.addEventListener('error', (e) => {
+      const box = document.getElementById('fatal');
+      if (box) {
+        box.style.display = 'block';
+        box.textContent = `Error: ${e.message}\n${e.error?.stack || ''}`;
+      }
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      const box = document.getElementById('fatal');
+      if (box) {
+        box.style.display = 'block';
+        box.textContent = `Unhandled Rejection:\n${e.reason?.stack || e.reason?.message || e.reason}`;
+      }
+    });
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+    import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+    import { ImportManager, LITE_PRESETS } from './import.js';
+    import { initHands } from './hands.js';
+    import { initToolbar } from './toolbar.js';
+
+    const canvas = document.getElementById('view');
+    const statusBadge = document.getElementById('statusBadge');
+    const toastEl = document.getElementById('toast');
+    let toastTimer = null;
+
+    const setStatus = (msg) => {
+      statusBadge.textContent = String(msg || '');
+    };
+    const showToast = (msg, ms = 2400) => {
+      toastEl.textContent = String(msg || '');
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+    };
+    const showError = (err) => {
+      const msg = err?.message || String(err);
+      console.error(err);
+      setStatus('Error: ' + msg);
+      showToast('Error: ' + msg, 3800);
+    };
+
+    // =========================================================================
+    // 1. RENDERER, SCENE, LIGHTING, DESKTOP CONTROLS
+    // =========================================================================
+    const isQuest = /Quest|Oculus|Android/i.test(navigator.userAgent);
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: !isQuest,
+      alpha: true, // Required for transparent AR passthrough
+      powerPreference: 'high-performance',
+      stencil: false,
+      depth: true
+    });
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, isQuest ? 1.15 : 1.5));
+    renderer.setSize(innerWidth, innerHeight, false);
+    renderer.setClearColor(0x0b1118, 1);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.xr.enabled = true;
+    renderer.xr.setReferenceSpaceType('local-floor');
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b1118);
+
+    const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.04, 100);
+    camera.position.set(0, 1.42, 0.95);
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.target.set(0, 1.15, -0.75);
+    controls.update();
+
+    scene.add(new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.35));
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.4);
+    keyLight.position.set(2.5, 4.5, 2.5);
+    scene.add(keyLight);
+
+    // Subtle reference floor grid (hidden automatically in AR passthrough)
+    const floorGrid = new THREE.GridHelper(12, 24, 0x38bdf8, 0x1e293b);
+    floorGrid.material.transparent = true;
+    floorGrid.material.opacity = 0.55;
+    scene.add(floorGrid);
+
+    // =========================================================================
+    // 2. SHARED APP CONTEXT (connects import.js, hands.js, toolbar.js)
+    // =========================================================================
+    const updateHooks = new Set();
+    const gltfLoader = new GLTFLoader();
+
+    function makeHandSlot(side) {
+      return {
+        side,
+        active: false,
+        isHand: false,
+        isController: false,
+        xrHand: null,
+        controller: null,
+        grip: null,
+        gamepad: null,
+        pos: new THREE.Vector3(),
+        prevPos: new THREE.Vector3(),
+        hasPrevPos: false,
+        quat: new THREE.Quaternion(),
+        vel: new THREE.Vector3(),
+        rayDir: new THREE.Vector3(0, 0, -1),
+        pinching: false,
+        gripping: false,
+        menuBtnPrev: false
+      };
+    }
+
+    const APP = {
+      THREE,
+      scene,
+      camera,
+      renderer,
+      gltfLoader,
+      entities: [],
+      gravityEnabled: true,
+      headPos: new THREE.Vector3(0, 1.5, 0),
+      headFwd: new THREE.Vector3(0, 0, -1),
+      hands: { left: makeHandSlot('left'), right: makeHandSlot('right') },
+      getFloorYAt: () => 0,
+      onUpdate: (fn) => {
+        updateHooks.add(fn);
+        return () => updateHooks.delete(fn);
+      },
+      ui: { toast: showToast },
+      clearSpawnedEntities: () => {
+        for (const ent of APP.entities) {
+          if (ent.group?.parent) ent.group.parent.remove(ent.group);
+        }
+        APP.entities.length = 0;
+        APP.ui.toast('Cleared all objects');
+      }
+    };
+    window.APP = APP;
+
+    // =========================================================================
+    // 3. INITIALIZE IMPORT MANAGER, HANDS & VR TOOLBAR
+    // =========================================================================
+    const importer = new ImportManager({
+      scene,
+      renderer,
+      camera,
+      isQuest,
+      onStatus: setStatus,
+      onError: showError,
+      onCatalogChange: () => APP.toolbar?.refreshCatalog?.()
+    });
+    APP.importer = importer;
+
+    const toolbar = initToolbar(APP);
+    const handsApi = initHands(APP);
+
+    function spawnTestSphere(pos = new THREE.Vector3(0, 1.15, -0.72)) {
+      const ent = importer.spawnEntity('builtin_sphere', pos, { floating: true });
+      if (ent) {
+        APP.entities.push(ent);
+        showToast('Test Sphere spawned — grab or push it!');
+      }
+      return ent;
+    }
+
+    // Spawn initial test sphere right in front of the user
+    spawnTestSphere();
+
+    // Auto-load default skeleton.glb
+    importer.loadSkeletonFromUrl('./assets/models/skeleton.glb').catch((err) => {
+      console.warn('Auto skeleton load note:', err.message);
+      setStatus('Ready (upload skeleton.glb if missing at assets/models/skeleton.glb)');
+    });
+
+    // =========================================================================
+    // 4. WEBXR CONTROLLERS & HAND TRACKING SETUP (VR + AR)
+    // =========================================================================
+    const controllerModelFactory = new XRControllerModelFactory();
+    const handModelFactory = new XRHandModelFactory();
+
+    const xrSlotsByIndex = [0, 1].map((idx) => {
+      const controller = renderer.xr.getController(idx);
+      const grip = renderer.xr.getControllerGrip(idx);
+      const xrHand = renderer.xr.getHand(idx);
+
+      grip.add(controllerModelFactory.createControllerModel(grip));
+      xrHand.add(handModelFactory.createHandModel(xrHand, 'mesh'));
+
+      scene.add(controller);
+      scene.add(grip);
+      scene.add(xrHand);
+
+      const rec = {
+        idx, controller, grip, xrHand,
+        handedness: null,
+        inputSource: null,
+        selecting: false,
+        squeezing: false
+      };
+
+      controller.addEventListener('connected', (e) => {
+        rec.inputSource = e.data;
+        rec.handedness = e.data?.handedness === 'left' ? 'left' : (e.data?.handedness === 'right' ? 'right' : null);
+      });
+      controller.addEventListener('disconnected', () => {
+        rec.inputSource = null;
+        rec.handedness = null;
+        rec.selecting = false;
+        rec.squeezing = false;
+      });
+      controller.addEventListener('selectstart', () => { rec.selecting = true; });
+      controller.addEventListener('selectend', () => { rec.selecting = false; });
+      controller.addEventListener('squeezestart', () => { rec.squeezing = true; });
+      controller.addEventListener('squeezeend', () => { rec.squeezing = false; });
+
+      return rec;
+    });
+
+    const _xrPinchA = new THREE.Vector3();
+    const _xrPinchB = new THREE.Vector3();
+
+    function syncXRInputs(dt) {
+      APP.hands.left.active = false;
+      APP.hands.right.active = false;
+
+      if (!renderer.xr.isPresenting) return;
+
+      const session = renderer.xr.getSession();
+      if (!session) return;
+
+      for (const rec of xrSlotsByIndex) {
+        if (!rec.handedness || !rec.inputSource) continue;
+        const slot = APP.hands[rec.handedness];
+        if (!slot) continue;
+
+        const isHand = !!rec.inputSource.hand;
+        slot.active = true;
+        slot.isHand = isHand;
+        slot.isController = !isHand;
+        slot.xrHand = isHand ? rec.xrHand : null;
+        slot.controller = rec.controller;
+        slot.grip = rec.grip;
+        slot.gamepad = rec.inputSource.gamepad || null;
+
+        if (isHand) {
+          const jWrist = rec.xrHand.joints?.['wrist'];
+          if (jWrist?.visible) {
+            jWrist.getWorldPosition(slot.pos);
+            jWrist.getWorldQuaternion(slot.quat);
+          }
+          const jThumb = rec.xrHand.joints?.['thumb-tip'];
+          const jIndex = rec.xrHand.joints?.['index-finger-tip'];
+          if (jThumb?.visible && jIndex?.visible) {
+            jThumb.getWorldPosition(_xrPinchA);
+            jIndex.getWorldPosition(_xrPinchB);
+            slot.pinching = _xrPinchA.distanceTo(_xrPinchB) < 0.032 || rec.selecting;
+          } else {
+            slot.pinching = rec.selecting;
+          }
+          slot.gripping = rec.squeezing;
+        } else {
+          rec.grip.getWorldPosition(slot.pos);
+          rec.grip.getWorldQuaternion(slot.quat);
+          rec.controller.getWorldDirection(slot.rayDir).negate().normalize();
+          slot.pinching = rec.selecting;
+          slot.gripping = rec.squeezing;
+
+          // Left controller X button (index 4) toggles VR Toolbar
+          const btnMenu = !!(slot.gamepad?.buttons?.[4]?.pressed);
+          if (rec.handedness === 'left' && btnMenu && !slot.menuBtnPrev) {
+            toolbar?.toggle();
+          }
+          slot.menuBtnPrev = btnMenu;
+        }
+
+        if (slot.hasPrevPos && dt > 0.001) {
+          slot.vel.subVectors(slot.pos, slot.prevPos).divideScalar(dt);
+          if (slot.vel.lengthSq() > 144) slot.vel.setLength(12);
+        } else {
+          slot.vel.set(0, 0, 0);
+          slot.hasPrevPos = true;
+        }
+        slot.prevPos.copy(slot.pos);
+      }
+    }
+
+    // =========================================================================
+    // 5. VR / AR SESSION LAUNCHERS
+    // =========================================================================
+    let currentXrMode = null;
+
+    async function startXR(mode) {
+      if (!navigator.xr) {
+        throw new Error('WebXR is not supported on this browser/device.');
+      }
+      const supported = await navigator.xr.isSessionSupported(mode);
+      if (!supported) {
+        throw new Error(`${mode} is not supported on this device.`);
+      }
+      const isAR = mode === 'immersive-ar';
+      const session = await navigator.xr.requestSession(mode, {
+        optionalFeatures: isAR
+          ? ['local-floor', 'hand-tracking', 'hit-test']
+          : ['local-floor', 'bounded-floor', 'hand-tracking']
+      });
+      currentXrMode = mode;
+
+      if (isAR) {
+        scene.background = null;
+        renderer.setClearAlpha(0);
+        floorGrid.visible = false;
+      } else {
+        scene.background = new THREE.Color(0x0b1118);
+        renderer.setClearAlpha(1);
+        floorGrid.visible = true;
+      }
+
+      session.addEventListener('end', () => {
+        currentXrMode = null;
+        scene.background = new THREE.Color(0x0b1118);
+        renderer.setClearAlpha(1);
+        floorGrid.visible = true;
+        APP.hands.left.active = false;
+        APP.hands.right.active = false;
+        APP.hands.left.hasPrevPos = false;
+        APP.hands.right.hasPrevPos = false;
+        setStatus('Exited XR session.');
+      });
+
+      await renderer.xr.setSession(session);
+      document.getElementById('panel').classList.add('hidden');
+      setStatus(`Active in ${isAR ? 'AR Passthrough' : 'VR'}`);
+      showToast(isAR ? 'AR Started — tap left palm or press X for Toolbar' : 'VR Started — tap left palm or press X for Toolbar', 3200);
+    }
+
+    // Update VR/AR button availability badges quietly
+    if (navigator.xr) {
+      navigator.xr.isSessionSupported('immersive-vr').then((ok) => {
+        if (!ok) document.getElementById('enterVRBtn').title = 'VR not available on this device';
+      }).catch(() => {});
+      navigator.xr.isSessionSupported('immersive-ar').then((ok) => {
+        if (!ok) document.getElementById('enterARBtn').title = 'AR not available on this device';
+      }).catch(() => {});
+    }
+
+    // =========================================================================
+    // 6. UI WIRING
+    // =========================================================================
+    document.getElementById('panelToggleBtn').onclick = () => {
+      document.getElementById('panel').classList.toggle('hidden');
+    };
+    document.getElementById('enterVRBtn').onclick = () => startXR('immersive-vr').catch(showError);
+    document.getElementById('enterARBtn').onclick = () => startXR('immersive-ar').catch(showError);
+    document.getElementById('vrToolbarBtn').onclick = () => toolbar?.toggle();
+    document.getElementById('spawnSphereBtn').onclick = () => spawnTestSphere();
+    document.getElementById('exitXrBtn').onclick = () => {
+      renderer.xr.getSession()?.end?.().catch(() => {});
+    };
+
+    // SPZ controls
+    document.getElementById('loadSpzBtn').onclick = async () => {
+      try {
+        const f = document.getElementById('spzFile').files?.[0];
+        if (!f) throw new Error('Select an .spz/.ply/.splat file first.');
+        await importer.loadSpzFromFile(f);
+        syncSpzSliders();
+        if (currentXrMode === 'immersive-vr') floorGrid.visible = false;
+      } catch (e) { showError(e); }
+    };
+    document.getElementById('flipSpzBtn').onclick = () => { importer.flipSpz(); syncSpzSliders(); };
+    document.getElementById('snapSpzBtn').onclick = () => { importer.snapSpzFloorToZero(); syncSpzSliders(); };
+
+    function syncSpzSliders() {
+      const t = importer.spzTransform;
+      for (const [id, val, txt] of [
+        ['spzX', t.x, t.x.toFixed(2)],
+        ['spzY', t.y, t.y.toFixed(2)],
+        ['spzZ', t.z, t.z.toFixed(2)],
+        ['spzRotY', t.rotYDeg, `${Math.round(t.rotYDeg)}°`],
+        ['spzScale', t.scale, t.scale.toFixed(2)]
+      ]) {
+        document.getElementById(id).value = val;
+        document.getElementById(id + 'Val').textContent = txt;
+      }
+    }
+
+    for (const [id, key, fmt] of [
+      ['spzX', 'x', (v) => v.toFixed(2)],
+      ['spzY', 'y', (v) => v.toFixed(2)],
+      ['spzZ', 'z', (v) => v.toFixed(2)],
+      ['spzRotY', 'rotYDeg', (v) => `${Math.round(v)}°`],
+      ['spzScale', 'scale', (v) => v.toFixed(2)]
+    ]) {
+      document.getElementById(id).oninput = (e) => {
+        importer.spzTransform[key] = Number(e.target.value);
+        document.getElementById(id + 'Val').textContent = fmt(importer.spzTransform[key]);
+        importer.applySpzTransform();
+      };
+    }
+
+    // Spark lite performance preset + sliders
+    function syncPerfSliders() {
+      const c = importer.sparkConfig;
+      document.getElementById('cfgSplats').value = c.lodSplatCount;
+      document.getElementById('cfgSplatsVal').textContent = `${Math.round(c.lodSplatCount / 1000)}k`;
+      document.getElementById('cfgRadius').value = c.maxPixelRadius;
+      document.getElementById('cfgRadiusVal').textContent = String(c.maxPixelRadius);
+      document.getElementById('cfgSort').value = c.minSortIntervalMs;
+      document.getElementById('cfgSortVal').textContent = String(c.minSortIntervalMs);
+      document.getElementById('cfgSh').value = c.maxSh;
+      document.getElementById('cfgShVal').textContent = String(c.maxSh);
+    }
+
+    const presetSel = document.getElementById('presetSelect');
+    presetSel.value = importer.sparkPreset;
+    syncPerfSliders();
+    presetSel.onchange = (e) => {
+      if (LITE_PRESETS[e.target.value]) {
+        importer.applyLitePreset(e.target.value);
+        syncPerfSliders();
+      }
+    };
+    document.getElementById('cfgSplats').oninput = (e) => {
+      const v = Number(e.target.value);
+      document.getElementById('cfgSplatsVal').textContent = `${Math.round(v / 1000)}k`;
+      importer.setSparkParam('lodSplatCount', v);
+    };
+    document.getElementById('cfgRadius').oninput = (e) => {
+      const v = Number(e.target.value);
+      document.getElementById('cfgRadiusVal').textContent = String(v);
+      importer.setSparkParam('maxPixelRadius', v);
+    };
+    document.getElementById('cfgSort').oninput = (e) => {
+      const v = Number(e.target.value);
+      document.getElementById('cfgSortVal').textContent = String(v);
+      importer.setSparkParam('minSortIntervalMs', v);
+    };
+    document.getElementById('cfgSh').oninput = (e) => {
+      const v = Number(e.target.value);
+      document.getElementById('cfgShVal').textContent = String(v);
+      importer.setSparkParam('maxSh', v);
+    };
+
+    // VSplat & retargeting controls
+    document.getElementById('skeletonFile').onchange = async (e) => {
+      try {
+        const f = e.target.files?.[0];
+        if (f) await importer.loadSkeletonFromFile(f);
+      } catch (err) { showError(err); }
+    };
+    document.getElementById('loadVsplatBtn').onclick = async () => {
+      try {
+        const f = document.getElementById('vsplatFile').files?.[0];
+        if (!f) throw new Error('Choose a .vsplat file first.');
+        await importer.loadVsplatFromFile(f);
+      } catch (err) { showError(err); }
+    };
+    document.getElementById('loadAnimBtn').onclick = async () => {
+      try {
+        const f = document.getElementById('animFile').files?.[0];
+        if (!f) throw new Error('Choose an .fbx or .glb animation file first.');
+        await importer.loadAnimationFromFile(f);
+      } catch (err) { showError(err); }
+    };
+    document.getElementById('animPlayBtn').onclick = () => {
+      importer.setAnimPlaying(!importer.animPlaying);
+      showToast(importer.animPlaying ? 'Animation: Playing' : 'Animation: Paused');
+    };
+    document.getElementById('resetPoseBtn').onclick = () => {
+      importer.resetCharacterPose();
+      showToast('Character pose reset');
+    };
+    document.getElementById('turnCharBtn').onclick = () => importer.rotateVsplatYaw90();
+    document.getElementById('skelVisChk').onchange = (e) => importer.setSkeletonVisible(e.target.checked);
+
+    // VR Toolbar GLB catalog + hand/physics toggles
+    document.getElementById('addGlbBtn').onclick = async () => {
+      try {
+        const f = document.getElementById('catalogGlbFile').files?.[0];
+        if (!f) throw new Error('Choose a .glb model first.');
+        await importer.importGlbToCatalog(f);
+      } catch (err) { showError(err); }
+    };
+    document.getElementById('clearObjsBtn').onclick = () => APP.clearSpawnedEntities();
+    document.getElementById('gravityChk').onchange = (e) => {
+      APP.gravityEnabled = e.target.checked;
+      for (const ent of APP.entities) {
+        if (ent.physics && !ent.floatingUntilGrab) ent.physics.gravity = APP.gravityEnabled;
+      }
+    };
+    document.getElementById('armsChk').onchange = (e) => handsApi?.setEnabled(e.target.checked);
+    document.getElementById('resetSphereBtn').onclick = () => {
+      const existing = APP.entities.find((e) => e.id.includes('builtin_sphere'));
+      if (existing) {
+        existing.group.position.set(0, 1.15, -0.72);
+        existing.floatingUntilGrab = true;
+        existing.physics.vel.set(0, 0, 0);
+        existing.physics.angVel.set(0, 0, 0);
+        showToast('Test Sphere reset');
+      } else {
+        spawnTestSphere();
+      }
+    };
+
+    // =========================================================================
+    // 7. MAIN LOOP
+    // =========================================================================
+    let prevTime = performance.now();
+    let elapsed = 0;
+
+    renderer.setAnimationLoop((now) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
+      prevTime = now;
+      elapsed += dt;
+
+      if (!renderer.xr.isPresenting) {
+        controls.update();
+      }
+
+      const activeCam = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
+      activeCam.getWorldPosition(APP.headPos);
+      activeCam.getWorldDirection(APP.headFwd);
+
+      syncXRInputs(dt);
+      importer.update(dt, elapsed);
+
+      for (const fn of updateHooks) fn(dt, elapsed);
+
+      renderer.render(scene, camera);
+    });
+
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setPixelRatio(Math.min(devicePixelRatio || 1, isQuest ? 1.15 : 1.5));
+      renderer.setSize(innerWidth, innerHeight, false);
+    });
+  </script>
+</body>
+</html>
