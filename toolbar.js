@@ -14,7 +14,6 @@ export function initToolbar(APP) {
   group.renderOrder = 995;
   APP.scene.add(group);
 
-  // Backing plate
   const backMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(PANEL_W, PANEL_H),
     new THREE.MeshBasicMaterial({ color: 0x09131f, transparent: true, opacity: 0.93, side: THREE.DoubleSide })
@@ -22,7 +21,6 @@ export function initToolbar(APP) {
   backMesh.position.z = -0.004;
   group.add(backMesh);
 
-  // Border frame
   const borderMesh = new THREE.LineSegments(
     new THREE.EdgesGeometry(new THREE.PlaneGeometry(PANEL_W + 0.008, PANEL_H + 0.008)),
     new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 })
@@ -30,7 +28,6 @@ export function initToolbar(APP) {
   borderMesh.position.z = -0.002;
   group.add(borderMesh);
 
-  // Header canvas
   const headerCanvas = document.createElement('canvas');
   headerCanvas.width = 1024;
   headerCanvas.height = 96;
@@ -58,7 +55,7 @@ export function initToolbar(APP) {
     ctx.closePath();
   }
 
-  let activeTab = 'spawn'; // 'spawn' | 'scene'
+  let activeTab = 'spawn';
   let spawnPage = 0;
   let scenePage = 0;
   let buttons = [];
@@ -175,7 +172,6 @@ export function initToolbar(APP) {
   function rebuildButtons() {
     clearButtons();
 
-    // Top tab selector row
     const tabY = PANEL_H * 0.5 - 0.090;
     const tabW = (PANEL_W - 0.056) * 0.5;
     makeButton({
@@ -222,7 +218,6 @@ export function initToolbar(APP) {
       }
       drawHeader(`Page ${spawnPage + 1}/${totalPages} — tap to spawn`);
     } else {
-      // SCENE TAB: Select any SPZ, VSplat, or GLB/shape + Transform Controls
       const items = APP.importer?.getSelectableItems?.() || [];
       const sel = APP.importer?.getSelectedItem?.();
       const totalPages = Math.max(1, Math.ceil(Math.max(1, items.length) / ITEMS_PER_PAGE));
@@ -246,7 +241,6 @@ export function initToolbar(APP) {
         });
       });
 
-      // Row 1 of transform controls: Drag, Size -, Size +
       const tGap = 0.012;
       const r1Y = -PANEL_H * 0.5 + 0.172;
       const r1W = (gridW - tGap * 2) / 3;
@@ -274,7 +268,6 @@ export function initToolbar(APP) {
         onClick: () => { if (APP.importer?.scaleSelected(1.19)) drawHeader(`Scale: ${sel?.object?.scale?.x?.toFixed(2)}x`); }
       });
 
-      // Row 2 of transform controls: Rot -, Rot +, Reset, Delete
       const r2Y = -PANEL_H * 0.5 + 0.114;
       const r2W = (gridW - tGap * 3) / 4;
       const r2X = -gridW * 0.5 + r2W * 0.5;
@@ -293,14 +286,9 @@ export function initToolbar(APP) {
         }
       });
 
-      if (totalPages > 1) {
-        drawHeader(`Page ${scenePage + 1}/${totalPages} | ${sel ? sel.label : 'Select an item'}`);
-      } else {
-        drawHeader(sel ? `Selected: ${sel.label} (${sel.object.scale.x.toFixed(2)}x)` : 'Tap any SPZ / VSplat / GLB');
-      }
+      drawHeader(sel ? `Selected: ${sel.label} (${sel.object.scale.x.toFixed(2)}x)` : 'Tap any SPZ / VSplat / GLB');
     }
 
-    // Bottom utility footer row
     const utilY = -PANEL_H * 0.5 + 0.048;
     const utilSpecs = [
       {
@@ -341,7 +329,6 @@ export function initToolbar(APP) {
     });
   }
 
-  // Controller ray pointers
   const rays = { left: makeRayHelper(0x38bdf8), right: makeRayHelper(0x22c55e) };
   function makeRayHelper(color) {
     const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]);
@@ -379,12 +366,19 @@ export function initToolbar(APP) {
     const headPos = APP.headPos || new THREE.Vector3(0, 1.5, 0);
     const headFwd = (APP.headFwd || new THREE.Vector3(0, 0, -1)).clone();
     headFwd.y = 0;
+    if (headFwd.lengthSq() < 0.04 && APP.headUp) {
+      // Fallback if looking almost straight down or straight up
+      headFwd.copy(APP.headUp);
+      if ((APP.headFwd?.y || 0) < 0) headFwd.negate();
+      headFwd.y = 0;
+    }
     if (headFwd.lengthSq() < 1e-4) headFwd.set(0, 0, -1);
     headFwd.normalize();
 
+    const rigY = APP.playerRig?.position?.y || 0;
     group.position.copy(headPos).addScaledVector(headFwd, 0.56);
-    group.position.y = Math.max(0.85, headPos.y - 0.12);
-    group.lookAt(headPos.x, group.position.y + 0.04, headPos.z);
+    group.position.y = Math.max(rigY + 0.55, headPos.y - 0.14);
+    group.lookAt(headPos.x, headPos.y, headPos.z);
     group.updateMatrixWorld(true);
     setVisible(forceShow ? true : !group.visible);
   }
@@ -417,7 +411,6 @@ export function initToolbar(APP) {
         continue;
       }
 
-      // Controller laser pointer
       if (slot.isController && !slot.isHand) {
         const origin = slot.rayOrigin || slot.pos;
         const dir = slot.rayDir || new THREE.Vector3(0, 0, -1).applyQuaternion(slot.quat);
@@ -450,7 +443,6 @@ export function initToolbar(APP) {
         continue;
       }
 
-      // Hand tracking direct index-finger poke
       rayHelper.line.visible = false; rayHelper.dot.visible = false;
       const idxTip = slot.xrHand?.joints?.['index-finger-tip'];
       let pokedBtn = null;

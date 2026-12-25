@@ -32,7 +32,7 @@
 
     #panel {
       position: fixed; z-index: 11; top: 56px; left: 12px;
-      width: min(370px, calc(100vw - 24px)); max-height: calc(100vh - 72px);
+      width: min(365px, calc(100vw - 24px)); max-height: calc(100vh - 72px);
       overflow: auto; padding: 13px; border: 1px solid rgba(255,255,255,0.18);
       border-radius: 12px; background: rgba(12, 20, 30, 0.94); backdrop-filter: blur(12px);
     }
@@ -60,12 +60,6 @@
       color: #cbd5e1; font-size: 12px; cursor: pointer;
     }
     .checkRow input { width: auto; margin: 0; }
-    #diagBox {
-      display: none; margin-top: 8px; padding: 8px; border-radius: 8px;
-      background: #060b12; border: 1px solid rgba(248, 113, 113, 0.45);
-      color: #fde68a; font: 10px/1.38 monospace; white-space: pre-wrap;
-      max-height: 220px; overflow: auto; user-select: text;
-    }
     hr { border: 0; border-top: 1px solid rgba(255,255,255,0.12); margin: 12px 0; }
 
     #toast {
@@ -138,11 +132,11 @@
 
     <hr>
     <h3>2. VSplat &amp; Retargeting System</h3>
-    <label>Character .vsplat / .spz (auto-loads assets/models/skeleton.glb hidden)</label>
+    <label>Character .vsplat (uses assets/models/skeleton.glb hidden for retarget)</label>
     <input id="vsplatFile" type="file" accept=".vsplat,.spz">
     <label>Animation to Retarget (.fbx / .glb)</label>
     <input id="animFile" type="file" accept=".fbx,.glb">
-    <label>Override Skeleton (optional)</label>
+    <label>Override Retarget Skeleton (optional)</label>
     <input id="skeletonFile" type="file" accept=".glb,model/gltf-binary">
     <div class="row">
       <button id="loadVsplatBtn" type="button">Load VSplat</button>
@@ -153,12 +147,6 @@
       <button id="resetPoseBtn" type="button">Reset Pose</button>
       <button id="turnCharBtn" type="button">Yaw +90°</button>
     </div>
-    <div class="row">
-      <button id="inspectEngineBtn" type="button">Inspect VSplat Engine</button>
-      <button id="copyDiagBtn" type="button">Copy Diagnostics</button>
-    </div>
-    <label class="checkRow"><input id="skelVisChk" type="checkbox"> Show skeleton helper</label>
-    <pre id="diagBox"></pre>
 
     <hr>
     <h3>3. VR Toolbar Models &amp; Controls</h3>
@@ -208,7 +196,6 @@
     const panel = document.getElementById('panel');
     const statusBadge = document.getElementById('statusBadge');
     const toastEl = document.getElementById('toast');
-    const diagBox = document.getElementById('diagBox');
     let toastTimer = null;
 
     const setStatus = (msg) => { statusBadge.textContent = String(msg || ''); };
@@ -217,11 +204,6 @@
       toastEl.classList.add('show');
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
-    };
-    const showDiag = (txt) => {
-      diagBox.textContent = String(txt || '');
-      diagBox.style.display = txt ? 'block' : 'none';
-      if (txt) panel.classList.remove('hidden');
     };
     const showError = (err) => {
       const msg = err?.message || String(err);
@@ -299,6 +281,7 @@
       turnMode: 'snap', // 'snap' | 'smooth'
       headPos: new THREE.Vector3(0, 1.5, 0),
       headFwd: new THREE.Vector3(0, 0, -1),
+      headUp: new THREE.Vector3(0, 1, 0),
       hands: { left: makeHandSlot('left'), right: makeHandSlot('right') },
       getFloorYAt: () => 0,
       onUpdate: (fn) => { updateHooks.add(fn); return () => updateHooks.delete(fn); },
@@ -322,8 +305,7 @@
       onStatus: setStatus,
       onError: showError,
       onCatalogChange: () => APP.toolbar?.refreshCatalog?.(),
-      onSceneChange: () => APP.toolbar?.refreshSceneList?.(),
-      onDiag: showDiag
+      onSceneChange: () => APP.toolbar?.refreshSceneList?.()
     });
     APP.importer = importer;
 
@@ -343,7 +325,7 @@
     spawnTestSphere();
 
     // =========================================================================
-    // 4. WEBXR CONTROLLERS & HAND TRACKING (inside playerRig)
+    // 4. WEBXR CONTROLLERS, HAND TRACKING & TRUE VIEWER-POSE LOCOMOTION
     // =========================================================================
     const controllerModelFactory = new XRControllerModelFactory();
     const handModelFactory = new XRHandModelFactory();
@@ -375,9 +357,50 @@
       return rec;
     });
 
+    const _localHeadPos = new THREE.Vector3(0, 1.5, 0);
+    const _localHeadQuat = new THREE.Quaternion();
+    const _worldHeadQuat = new THREE.Quaternion();
+    const _headAfter = new THREE.Vector3();
     const _xrPinchA = new THREE.Vector3(), _xrPinchB = new THREE.Vector3();
-    const _moveFwd = new THREE.Vector3(), _moveRight = new THREE.Vector3(), _headAfter = new THREE.Vector3();
+    const _moveFwd = new THREE.Vector3(), _moveRight = new THREE.Vector3();
     let snapTurnReady = true;
+
+    function syncHeadPose(xrFrame) {
+      if (renderer.xr.isPresenting && xrFrame) {
+        const refSpace = renderer.xr.getReferenceSpace();
+        const pose = refSpace ? xrFrame.getViewerPose(refSpace) : null;
+        if (pose) {
+          const p = pose.transform.position;
+          const o = pose.transform.orientation;
+          _localHeadPos.set(p.x, p.y, p.z);
+          _localHeadQuat.set(o.x, o.y, o.z, o.w);
+          playerRig.updateMatrixWorld(true);
+          APP.headPos.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
+          _worldHeadQuat.copy(playerRig.quaternion).multiply(_localHeadQuat);
+          APP.headFwd.set(0, 0, -1).applyQuaternion(_worldHeadQuat).normalize();
+          APP.headUp.set(0, 1, 0).applyQuaternion(_worldHeadQuat).normalize();
+          return;
+        }
+      }
+      camera.updateMatrixWorld(true);
+      camera.getWorldPosition(APP.headPos);
+      camera.getWorldDirection(APP.headFwd);
+      APP.headUp.set(0, 1, 0).applyQuaternion(camera.getWorldQuaternion(_worldHeadQuat)).normalize();
+    }
+
+    function rotateRigAroundHead(angleRad) {
+      const bx = APP.headPos.x, bz = APP.headPos.z;
+      playerRig.rotation.y += angleRad;
+      playerRig.updateMatrixWorld(true);
+      _headAfter.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
+      playerRig.position.x += bx - _headAfter.x;
+      playerRig.position.z += bz - _headAfter.z;
+      playerRig.updateMatrixWorld(true);
+      APP.headPos.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
+      _worldHeadQuat.copy(playerRig.quaternion).multiply(_localHeadQuat);
+      APP.headFwd.set(0, 0, -1).applyQuaternion(_worldHeadQuat).normalize();
+      APP.headUp.set(0, 1, 0).applyQuaternion(_worldHeadQuat).normalize();
+    }
 
     function getStickAxes(gamepad) {
       const a = gamepad?.axes || [];
@@ -385,22 +408,13 @@
       return { x: a[0] || 0, y: a[1] || 0 };
     }
 
-    function rotateRigAroundHead(angleRad, activeCam) {
-      const bx = APP.headPos.x, bz = APP.headPos.z;
-      playerRig.rotation.y += angleRad;
-      playerRig.updateMatrixWorld(true);
-      activeCam.getWorldPosition(_headAfter);
-      playerRig.position.x += bx - _headAfter.x;
-      playerRig.position.z += bz - _headAfter.z;
-      playerRig.updateMatrixWorld(true);
-      activeCam.getWorldPosition(APP.headPos);
-      activeCam.getWorldDirection(APP.headFwd);
-    }
-
-    function syncXRInputs(dt, activeCam) {
+    function syncXRInputs(dt) {
       APP.hands.left.active = false;
       APP.hands.right.active = false;
       if (!renderer.xr.isPresenting) return;
+
+      // Update world matrices of rig children before reading controller/hand world poses
+      playerRig.updateMatrixWorld(true);
 
       for (const rec of xrSlotsByIndex) {
         if (!rec.handedness || !rec.inputSource) continue;
@@ -433,7 +447,7 @@
           slot.pinching = rec.selecting;
           slot.gripping = rec.squeezing;
 
-          // Thumbstick CLICK (button 3) on Left or Right toggles VR Toolbar in front of you
+          // Thumbstick CLICK (button 3) on Left or Right controller toggles VR Toolbar in front of you
           const stickClick = !!(slot.gamepad?.buttons?.[3]?.pressed);
           if (stickClick && !slot.stickBtnPrev) toolbar?.toggle();
           slot.stickBtnPrev = stickClick;
@@ -446,35 +460,44 @@
         slot.prevPos.copy(slot.pos);
       }
 
-      // Joystick Locomotion
+      // --- Joystick Locomotion (pitch-safe horizontal forward) ---
       const deadzone = 0.16;
       if (APP.hands.left.isController && APP.hands.left.gamepad) {
         const { x, y } = getStickAxes(APP.hands.left.gamepad);
         if (Math.abs(x) > deadzone || Math.abs(y) > deadzone) {
-          _moveFwd.copy(APP.headFwd); _moveFwd.y = 0;
+          _moveFwd.copy(APP.headFwd);
+          _moveFwd.y = 0;
+          if (_moveFwd.lengthSq() < 0.04) {
+            _moveFwd.copy(APP.headUp);
+            if (APP.headFwd.y < 0) _moveFwd.negate();
+            _moveFwd.y = 0;
+          }
           if (_moveFwd.lengthSq() < 1e-4) _moveFwd.set(0, 0, -1);
           _moveFwd.normalize();
           _moveRight.crossVectors(_moveFwd, THREE.Object3D.DEFAULT_UP).normalize();
+
           const speed = 1.75;
           playerRig.position.addScaledVector(_moveFwd, -y * speed * dt);
           playerRig.position.addScaledVector(_moveRight, x * speed * dt);
           playerRig.updateMatrixWorld(true);
+          APP.headPos.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
         }
       }
 
       if (APP.hands.right.isController && APP.hands.right.gamepad) {
         const { x, y } = getStickAxes(APP.hands.right.gamepad);
         if (APP.turnMode === 'smooth') {
-          if (Math.abs(x) > deadzone) rotateRigAroundHead(-x * 1.65 * dt, activeCam);
+          if (Math.abs(x) > deadzone) rotateRigAroundHead(-x * 1.65 * dt);
         } else {
           if (Math.abs(x) > 0.65 && snapTurnReady) {
-            rotateRigAroundHead(x > 0 ? -Math.PI / 6 : Math.PI / 6, activeCam);
+            rotateRigAroundHead(x > 0 ? -Math.PI / 6 : Math.PI / 6);
             snapTurnReady = false;
           } else if (Math.abs(x) < 0.25) snapTurnReady = true;
         }
         if (Math.abs(y) > deadzone) {
           playerRig.position.y = Math.max(-0.5, playerRig.position.y - y * 1.2 * dt);
           playerRig.updateMatrixWorld(true);
+          APP.headPos.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
         }
       }
     }
@@ -526,7 +549,6 @@
     document.getElementById('spawnSphereBtn').onclick = () => spawnTestSphere();
     document.getElementById('exitXrBtn').onclick = () => renderer.xr.getSession()?.end?.().catch(() => {});
 
-    // SPZ controls
     document.getElementById('loadSpzBtn').onclick = async () => {
       try {
         const f = document.getElementById('spzFile').files?.[0];
@@ -601,12 +623,6 @@
     document.getElementById('animPlayBtn').onclick = () => { importer.setAnimPlaying(!importer.animPlaying); showToast(importer.animPlaying ? 'Playing' : 'Paused'); };
     document.getElementById('resetPoseBtn').onclick = () => { importer.resetCharacterPose(); showToast('Pose reset'); };
     document.getElementById('turnCharBtn').onclick = () => importer.rotateVsplatYaw90();
-    document.getElementById('skelVisChk').onchange = (e) => importer.setSkeletonVisible(e.target.checked);
-    document.getElementById('inspectEngineBtn').onclick = () => importer.inspectSplatEngine();
-    document.getElementById('copyDiagBtn').onclick = async () => {
-      const txt = diagBox.textContent || importer.inspectSplatEngine();
-      try { await navigator.clipboard.writeText(txt); showToast('Diagnostics copied!'); } catch (_) { showToast('Select & copy from box'); }
-    };
 
     // Catalog GLB & physics toggles
     document.getElementById('addGlbBtn').onclick = async () => {
@@ -634,22 +650,20 @@
     };
 
     // =========================================================================
-    // 7. MAIN LOOP
+    // 7. MAIN LOOP (receives xrFrame directly for accurate HMD viewer pose)
     // =========================================================================
     let prevTime = performance.now(), elapsed = 0;
 
-    renderer.setAnimationLoop((now) => {
+    renderer.setAnimationLoop((now, xrFrame) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
       prevTime = now;
       elapsed += dt;
 
       if (!renderer.xr.isPresenting) controls.update();
-      const activeCam = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
-      activeCam.getWorldPosition(APP.headPos);
-      activeCam.getWorldDirection(APP.headFwd);
 
-      syncXRInputs(dt, activeCam);
-      importer.update(dt, elapsed);
+      syncHeadPose(xrFrame);
+      syncXRInputs(dt);
+      importer.update(dt);
       for (const fn of updateHooks) fn(dt, elapsed);
 
       renderer.render(scene, camera);
