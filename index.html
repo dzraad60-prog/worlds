@@ -104,10 +104,10 @@
 
   <section id="panel" class="hidden">
     <h3>1. Realism &amp; Visual Effects</h3>
-    <label class="checkRow"><input id="shadowsChk" type="checkbox" checked> Dynamic Lighting &amp; Soft Shadows</label>
-    <label class="checkRow"><input id="depthBlurChk" type="checkbox"> Depth Blur / Auto-Focus (Desktop)</label>
-    <label class="checkRow"><input id="motionBlurChk" type="checkbox"> Motion Blur (Desktop)</label>
-    <div class="rangeRow"><span>Exposure</span><input id="exposureSlider" type="range" min="0.5" max="2.0" step="0.05" value="1.08"><span id="exposureVal">1.08</span></div>
+    <label class="checkRow"><input id="shadowsChk" type="checkbox" checked> Dynamic Sun &amp; Soft Shadows</label>
+    <label class="checkRow"><input id="depthBlurChk" type="checkbox" checked> Depth Blur / Auto-Focus (Desktop)</label>
+    <label class="checkRow"><input id="motionBlurChk" type="checkbox" checked> Motion Blur (Desktop)</label>
+    <div class="rangeRow"><span>Exposure</span><input id="exposureSlider" type="range" min="0.5" max="2.2" step="0.05" value="1.12"><span id="exposureVal">1.12</span></div>
 
     <hr>
     <h3>2. SPZ Scene &amp; Lite Performance</h3>
@@ -174,10 +174,10 @@
     </div>
     <div style="margin-top:8px;color:#94a3b8;font-size:11px;line-height:1.45;">
       <b>Controls inside VR/AR:</b><br>
-      • <b>Two-Hand Pinch + Move:</b> Resize any object with both hands!<br>
+      • <b>Two-Hand Pinch + Move:</b> Resize &amp; move any object!<br>
       • <b>Left Joystick:</b> Walk / Strafe • <b>Right Joystick:</b> Turn / Height<br>
       • <b>Thumbstick Click (L or R)</b> or <b>Left-Palm Circle Tap:</b> Toggle VR Toolbar<br>
-      • <b>Folder Auto-Load:</b> Put models in <code>assets/models/animals/*.glb</code>, <code>objects/*.glb</code>, etc. (or list them in <code>assets/models/manifest.json</code>).
+      • <b>Folder Auto-Load:</b> Put models in <code>assets/models/animals/*.glb</code>, <code>objects/*.glb</code>, etc. (or list in <code>assets/models/manifest.json</code>).
     </div>
   </section>
 
@@ -243,7 +243,6 @@
     renderer.xr.setReferenceSpaceType('local-floor');
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b1118);
 
     const playerRig = new THREE.Group();
     playerRig.name = 'XR_PLAYER_RIG';
@@ -255,15 +254,10 @@
 
     const controls = new OrbitControls(camera, canvas);
     controls.enableDamping = true;
-    controls.target.set(0, 1.15, -0.75);
+    controls.target.set(0, 1.05, -1.05);
     controls.update();
 
     const visuals = new VisualsManager({ renderer, scene, camera, isQuest });
-
-    const floorGrid = new THREE.GridHelper(16, 32, 0x38bdf8, 0x1e293b);
-    floorGrid.material.transparent = true;
-    floorGrid.material.opacity = 0.42;
-    scene.add(floorGrid);
 
     // =========================================================================
     // 2. SHARED APP CONTEXT
@@ -317,6 +311,10 @@
         rigY: playerRig.position.y
       }),
       onEnhanceObject: (obj) => visuals.enhanceObject(obj),
+      onSpzChange: (hasSpz) => {
+        visuals._hasSpz = !!hasSpz;
+        visuals.setHasSpzScene(!!hasSpz);
+      },
       onStatus: setStatus,
       onError: showError,
       onCatalogChange: () => APP.toolbar?.refreshCatalog?.(),
@@ -327,8 +325,8 @@
     const toolbar = initToolbar(APP);
     const handsApi = initHands(APP);
 
-    function spawnTestSphere() {
-      const ent = importer.spawnEntity('builtin_sphere', null, { floating: true });
+    function spawnTestSphere(pos = null) {
+      const ent = importer.spawnEntity('builtin_sphere', pos, { floating: true });
       if (ent) {
         APP.entities.push(ent);
         showToast('Test Sphere spawned in front of you!');
@@ -336,7 +334,8 @@
       return ent;
     }
 
-    spawnTestSphere();
+    // Place initial sphere comfortably 1.05m ahead of user's VR start origin (never inside user!)
+    spawnTestSphere(new THREE.Vector3(0, 1.15, -1.05));
     importer.discoverRepoModels?.('./assets/models/').catch(() => {});
 
     // =========================================================================
@@ -381,9 +380,9 @@
     let snapTurnReady = true;
 
     function syncHeadPose(xrFrame) {
-      if (renderer.xr.isPresenting && xrFrame) {
+      if (renderer.xr.isPresenting) {
         const refSpace = renderer.xr.getReferenceSpace();
-        const pose = refSpace ? xrFrame.getViewerPose(refSpace) : null;
+        const pose = (xrFrame && refSpace) ? xrFrame.getViewerPose(refSpace) : null;
         if (pose) {
           const p = pose.transform.position, o = pose.transform.orientation;
           _localHeadPos.set(p.x, p.y, p.z);
@@ -392,6 +391,17 @@
           APP.headPos.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
           _worldHeadQuat.copy(playerRig.quaternion).multiply(_localHeadQuat);
           APP.headFwd.set(0, 0, -1).applyQuaternion(_worldHeadQuat).normalize();
+          APP.headUp.set(0, 1, 0).applyQuaternion(_worldHeadQuat).normalize();
+          return;
+        }
+        // Fallback to left XR eye camera if viewerPose wasn't ready yet
+        const xrCam = renderer.xr.getCamera();
+        const eye = xrCam?.cameras?.[0] || xrCam;
+        if (eye) {
+          eye.updateMatrixWorld(true);
+          eye.getWorldPosition(APP.headPos);
+          eye.getWorldDirection(APP.headFwd);
+          eye.getWorldQuaternion(_worldHeadQuat);
           APP.headUp.set(0, 1, 0).applyQuaternion(_worldHeadQuat).normalize();
           return;
         }
@@ -449,7 +459,7 @@
           const jThumb = rec.xrHand.joints?.['thumb-tip'], jIndex = rec.xrHand.joints?.['index-finger-tip'];
           if (jThumb?.visible && jIndex?.visible) {
             jThumb.getWorldPosition(_xrPinchA); jIndex.getWorldPosition(_xrPinchB);
-            slot.pinching = _xrPinchA.distanceTo(_xrPinchB) < 0.032 || rec.selecting;
+            slot.pinching = _xrPinchA.distanceTo(_xrPinchB) < 0.034 || rec.selecting;
           } else slot.pinching = rec.selecting;
           slot.gripping = rec.squeezing;
         } else {
@@ -516,8 +526,6 @@
     // =========================================================================
     // 5. VR / AR SESSION LAUNCHERS
     // =========================================================================
-    let currentXrMode = null;
-
     async function startXR(mode) {
       if (!navigator.xr) throw new Error('WebXR is not supported on this browser/device.');
       if (!(await navigator.xr.isSessionSupported(mode))) throw new Error(`${mode} is not supported on this device.`);
@@ -526,22 +534,19 @@
       const session = await navigator.xr.requestSession(mode, {
         optionalFeatures: isAR ? ['local-floor', 'hand-tracking', 'hit-test'] : ['local-floor', 'bounded-floor', 'hand-tracking']
       });
-      currentXrMode = mode;
 
       playerRig.position.set(0, 0, 0); playerRig.rotation.set(0, 0, 0);
       controls.enabled = false;
       visuals.setARMode(isAR);
-
-      if (isAR) { scene.background = null; renderer.setClearAlpha(0); floorGrid.visible = false; }
-      else { scene.background = new THREE.Color(0x0b1118); renderer.setClearAlpha(1); floorGrid.visible = !importer.activeSpz; }
+      if (isAR) { scene.background = null; renderer.setClearAlpha(0); }
+      else { renderer.setClearAlpha(1); }
 
       session.addEventListener('end', () => {
-        currentXrMode = null;
         visuals.setARMode(false);
         playerRig.position.set(0, 0, 0); playerRig.rotation.set(0, 0, 0);
         camera.position.set(0, 1.42, 0.95);
-        controls.enabled = true; controls.target.set(0, 1.15, -0.75); controls.update();
-        scene.background = new THREE.Color(0x0b1118); renderer.setClearAlpha(1); floorGrid.visible = true;
+        controls.enabled = true; controls.target.set(0, 1.05, -1.05); controls.update();
+        renderer.setClearAlpha(1);
         APP.hands.left.active = false; APP.hands.right.active = false;
         APP.hands.left.hasPrevPos = false; APP.hands.right.hasPrevPos = false;
         setStatus('Exited XR session.');
@@ -560,10 +565,9 @@
     document.getElementById('enterVRBtn').onclick = () => startXR('immersive-vr').catch(showError);
     document.getElementById('enterARBtn').onclick = () => startXR('immersive-ar').catch(showError);
     document.getElementById('vrToolbarBtn').onclick = () => toolbar?.toggle();
-    document.getElementById('spawnSphereBtn').onclick = () => spawnTestSphere();
+    document.getElementById('spawnSphereBtn').onclick = () => spawnTestSphere(null);
     document.getElementById('exitXrBtn').onclick = () => renderer.xr.getSession()?.end?.().catch(() => {});
 
-    // Realism toggles
     const depthChk = document.getElementById('depthBlurChk');
     const motionChk = document.getElementById('motionBlurChk');
     depthChk.checked = visuals.settings.depthBlur;
@@ -577,14 +581,12 @@
       visuals.setExposure(v);
     };
 
-    // SPZ controls
     document.getElementById('loadSpzBtn').onclick = async () => {
       try {
         const f = document.getElementById('spzFile').files?.[0];
         if (!f) throw new Error('Select an .spz/.ply/.splat file first.');
         await importer.loadSpzFromFile(f);
         syncSpzSliders();
-        if (currentXrMode === 'immersive-vr') floorGrid.visible = false;
       } catch (e) { showError(e); }
     };
     document.getElementById('flipSpzBtn').onclick = () => { importer.flipSpz(); syncSpzSliders(); };
@@ -631,7 +633,6 @@
     document.getElementById('cfgSort').oninput = (e) => { const v = Number(e.target.value); document.getElementById('cfgSortVal').textContent = String(v); importer.setSparkParam('minSortIntervalMs', v); };
     document.getElementById('cfgSh').oninput = (e) => { const v = Number(e.target.value); document.getElementById('cfgShVal').textContent = String(v); importer.setSparkParam('maxSh', v); };
 
-    // VSplat & retarget controls
     document.getElementById('skeletonFile').onchange = async (e) => {
       try { const f = e.target.files?.[0]; if (f) await importer.loadSkeletonFromFile(f); } catch (err) { showError(err); }
     };
@@ -653,7 +654,6 @@
     document.getElementById('resetPoseBtn').onclick = () => { importer.resetCharacterPose(); showToast('Pose reset'); };
     document.getElementById('turnCharBtn').onclick = () => importer.rotateVsplatYaw90();
 
-    // Import & immediately spawn .glb + folder scan
     document.getElementById('addGlbBtn').onclick = async () => {
       try {
         const files = Array.from(document.getElementById('catalogGlbFile').files || []);
@@ -681,13 +681,13 @@
     document.getElementById('resetSphereBtn').onclick = () => {
       const existing = APP.entities.find((e) => e.id.includes('builtin_sphere'));
       if (existing) {
-        const { pos } = importer.getFrontSpawnPose(0.72, -0.14);
+        const { pos } = importer.getFrontSpawnPose(0.95, -0.14);
         existing.group.position.copy(pos);
         existing.floatingUntilGrab = true;
         existing.physics.vel.set(0, 0, 0);
         existing.physics.angVel.set(0, 0, 0);
         showToast('Test Sphere reset in front of you');
-      } else spawnTestSphere();
+      } else spawnTestSphere(null);
     };
 
     // =========================================================================

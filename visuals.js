@@ -1,5 +1,5 @@
-// visuals.js — Realistic dynamic lighting, soft shadows (including AR floor shadow-catcher),
-// procedural PBR micro-normal/roughness mapping, & desktop Depth Blur + Motion Blur passes.
+// visuals.js — Realistic dynamic lighting, soft shadows, textured PBR ground & sky dome
+// (with AR shadow-catcher), real normal/roughness mapping, & per-pixel Motion + Depth Blur.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -8,12 +8,12 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
+// Real screen-space velocity motion blur (no dead prev-frame texture needed)
 const MotionBlurShader = {
   uniforms: {
     tDiffuse: { value: null },
-    tPrev: { value: null },
     uVelocity: { value: new THREE.Vector2(0, 0) },
-    uStrength: { value: 0.42 }
+    uStrength: { value: 0.75 }
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -24,97 +24,95 @@ const MotionBlurShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
-    uniform sampler2D tPrev;
     uniform vec2 uVelocity;
     uniform float uStrength;
     varying vec2 vUv;
 
     void main() {
       vec4 cur = texture2D(tDiffuse, vUv);
-      float speed = length(uVelocity);
-      if (uStrength <= 0.001 || speed < 0.0005) {
+      vec2 vel = uVelocity * uStrength;
+      float spd = length(vel);
+      if (spd < 0.0008) {
         gl_FragColor = cur;
         return;
       }
-      vec2 dir = clamp(uVelocity * uStrength, vec2(-0.025), vec2(0.025));
-      vec4 accum = cur;
-      const int SAMPLES = 5;
-      for (int i = 1; i < SAMPLES; i++) {
-        float t = float(i) / float(SAMPLES - 1);
-        vec2 suv = clamp(vUv - dir * t, vec2(0.001), vec2(0.999));
-        accum += texture2D(tDiffuse, suv);
+      vec2 dir = vel / spd * min(spd, 0.038);
+      vec4 sum = vec4(0.0);
+      const int SAMPLES = 9;
+      for (int i = 0; i < SAMPLES; i++) {
+        float t = (float(i) / float(SAMPLES - 1)) - 0.5;
+        vec2 suv = clamp(vUv + dir * t, vec2(0.001), vec2(0.999));
+        sum += texture2D(tDiffuse, suv);
       }
-      vec4 directional = accum / float(SAMPLES);
-      vec4 prev = texture2D(tPrev, vUv);
-      float trail = clamp(speed * 14.0, 0.0, 0.35) * uStrength;
-      gl_FragColor = mix(directional, prev, trail);
+      gl_FragColor = sum / float(SAMPLES);
     }
   `
 };
 
 function createProceduralSurfaceMaps() {
   const size = 256;
-
-  // 1. Subtle micro-grain roughness map (breaks flat plastic look into realistic satin/stone/metal feel)
   const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = size;
-  roughCanvas.height = size;
+  roughCanvas.width = size; roughCanvas.height = size;
   const rCtx = roughCanvas.getContext('2d');
   const rImg = rCtx.createImageData(size, size);
+
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size; albedoCanvas.height = size;
+  const aCtx = albedoCanvas.getContext('2d');
+  const aImg = aCtx.createImageData(size, size);
+
   const heights = new Float32Array(size * size);
+  let seed = 4242;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 
-  let seed = 1337;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
+  for (let i = 0; i < heights.length; i++) heights[i] = rand();
 
-  for (let i = 0; i < heights.length; i++) {
-    heights[i] = rand();
-  }
-  // Smooth 1-pass box blur so grain is natural & organic
   const smooth = new Float32Array(size * size);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       let sum = 0;
       for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
-          const sx = (x + dx + size) % size;
-          const sy = (y + dy + size) % size;
-          sum += heights[sy * size + sx];
+          sum += heights[((y + dy + size) % size) * size + ((x + dx + size) % size)];
         }
       }
-      const h = sum / 9;
+      // Subtle tile / stone variation
+      const tileEdge = (x % 64 < 2 || y % 64 < 2) ? -0.18 : 0.0;
+      const h = sum / 9 + tileEdge;
       smooth[y * size + x] = h;
-      const val = Math.round(185 + h * 65);
+
+      const rVal = Math.max(80, Math.min(255, Math.round(165 + h * 75)));
       const p = (y * size + x) * 4;
-      rImg.data[p] = val;
-      rImg.data[p + 1] = val;
-      rImg.data[p + 2] = val;
-      rImg.data[p + 3] = 255;
+      rImg.data[p] = rVal; rImg.data[p + 1] = rVal; rImg.data[p + 2] = rVal; rImg.data[p + 3] = 255;
+
+      const shade = Math.max(60, Math.min(230, Math.round(145 + h * 48)));
+      aImg.data[p] = shade; aImg.data[p + 1] = shade + 4; aImg.data[p + 2] = shade + 10; aImg.data[p + 3] = 255;
     }
   }
   rCtx.putImageData(rImg, 0, 0);
+  aCtx.putImageData(aImg, 0, 0);
+
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
   roughnessMap.repeat.set(3, 3);
 
-  // 2. Matching tangent-space micro normal map
+  const detailAlbedoMap = new THREE.CanvasTexture(albedoCanvas);
+  detailAlbedoMap.colorSpace = THREE.SRGBColorSpace;
+  detailAlbedoMap.wrapS = detailAlbedoMap.wrapT = THREE.RepeatWrapping;
+  detailAlbedoMap.repeat.set(16, 16);
+
   const normCanvas = document.createElement('canvas');
-  normCanvas.width = size;
-  normCanvas.height = size;
+  normCanvas.width = size; normCanvas.height = size;
   const nCtx = normCanvas.getContext('2d');
   const nImg = nCtx.createImageData(size, size);
-  const strength = 1.6;
+  const strength = 2.6;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const hL = smooth[y * size + ((x - 1 + size) % size)];
       const hR = smooth[y * size + ((x + 1) % size)];
       const hU = smooth[((y - 1 + size) % size) * size + x];
       const hD = smooth[((y + 1) % size) * size + x];
-      const nx = (hL - hR) * strength;
-      const ny = (hU - hD) * strength;
-      const nz = 1.0;
+      const nx = (hL - hR) * strength, ny = (hU - hD) * strength, nz = 1.0;
       const len = Math.hypot(nx, ny, nz);
       const p = (y * size + x) * 4;
       nImg.data[p] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
@@ -128,7 +126,53 @@ function createProceduralSurfaceMaps() {
   normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
   normalMap.repeat.set(3, 3);
 
-  return { roughnessMap, normalMap };
+  const floorRough = roughnessMap.clone();
+  floorRough.repeat.set(16, 16);
+  floorRough.needsUpdate = true;
+
+  const floorNormal = normalMap.clone();
+  floorNormal.repeat.set(16, 16);
+  floorNormal.needsUpdate = true;
+
+  return { roughnessMap, normalMap, detailAlbedoMap, floorRough, floorNormal };
+}
+
+function createSkyDome() {
+  const geo = new THREE.SphereGeometry(60, 32, 20);
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      uTopColor: { value: new THREE.Color(0x1e3a5f) },
+      uHorizonColor: { value: new THREE.Color(0x94a3b8) },
+      uGroundColor: { value: new THREE.Color(0x1e293b) }
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uTopColor;
+      uniform vec3 uHorizonColor;
+      uniform vec3 uGroundColor;
+      varying vec3 vWorldPos;
+      void main() {
+        float h = normalize(vWorldPos).y;
+        vec3 col = h >= 0.0
+          ? mix(uHorizonColor, uTopColor, pow(clamp(h, 0.0, 1.0), 0.55))
+          : mix(uHorizonColor, uGroundColor, pow(clamp(-h, 0.0, 1.0), 0.45));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.userData.skipRealism = true;
+  mesh.renderOrder = -50;
+  return mesh;
 }
 
 export class VisualsManager {
@@ -140,78 +184,102 @@ export class VisualsManager {
 
     this.settings = {
       shadows: true,
-      depthBlur: !isQuest,
-      motionBlur: !isQuest,
-      exposure: 1.08,
-      focusDist: 1.4,
-      aperture: 0.00018,
-      motionStrength: 0.45
+      dynamicSun: true,
+      depthBlur: true,
+      motionBlur: true,
+      exposure: 1.12,
+      focusDist: 1.35,
+      aperture: 0.0028,
+      motionStrength: 0.85
     };
 
-    // 1. Filmic Tone Mapping & Shadows
+    // 1. Filmic Tone Mapping & Soft Shadows
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = this.settings.exposure;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    // 2. Realistic PBR IBL Environment Map
+    // 2. Realistic PBR Environment Map
     const pmrem = new THREE.PMREMGenerator(renderer);
     pmrem.compileEquirectangularShader();
     const envScene = new RoomEnvironment();
     this._envRT = pmrem.fromScene(envScene, 0.04);
     scene.environment = this._envRT.texture;
-    scene.environmentIntensity = 0.95;
+    scene.environmentIntensity = 1.25;
     pmrem.dispose();
     envScene.dispose?.();
 
-    // 3. Dynamic Three-Point Natural Lighting
-    this.hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x334155, 0.72);
+    // 3. Natural Sky Dome & Subtle Atmospheric Fog
+    this.skyDome = createSkyDome();
+    scene.add(this.skyDome);
+    scene.fog = new THREE.FogExp2(0x64748b, 0.018);
+
+    // 4. Dynamic Three-Point Natural Lighting
+    this.hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x334155, 0.95);
     scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff4e6, 2.15);
-    this.sunLight.position.set(3.2, 5.8, 3.0);
+    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 2.85);
+    this.sunLight.position.set(3.2, 5.4, 2.8);
     this.sunLight.castShadow = true;
     const shadowSize = isQuest ? 1024 : 2048;
     this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 0.4;
-    this.sunLight.shadow.camera.far = 20;
+    this.sunLight.shadow.camera.far = 22;
     const d = 4.5;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.022;
+    this.sunLight.shadow.bias = -0.0003;
+    this.sunLight.shadow.normalBias = 0.02;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0xbae6fd, 0.65);
-    this.rimLight.position.set(-3.0, 2.8, -3.5);
+    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.85);
+    this.rimLight.position.set(-3.2, 2.8, -3.5);
     scene.add(this.rimLight);
 
-    // 4. Floor Shadow Catcher (subtle in VR, pure ShadowMaterial in AR passthrough)
-    this.shadowFloor = new THREE.Mesh(
-      new THREE.PlaneGeometry(24, 24),
-      new THREE.ShadowMaterial({ opacity: 0.42 })
-    );
-    this.shadowFloor.rotation.x = -Math.PI * 0.5;
-    this.shadowFloor.position.y = 0.001;
-    this.shadowFloor.receiveShadow = true;
-    this.shadowFloor.renderOrder = -1;
-    scene.add(this.shadowFloor);
-
-    // 5. Procedural Normal + Roughness Maps
+    // 5. Procedural Maps + Textured PBR Ground Floor (VR) + ShadowCatcher (AR)
     this.maps = createProceduralSurfaceMaps();
     this.maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 4);
+    this.maps.detailAlbedoMap.anisotropy = this.maxAniso;
+    this.maps.floorNormal.anisotropy = this.maxAniso;
+    this.maps.floorRough.anisotropy = this.maxAniso;
+
+    this.vrFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(36, 36),
+      new THREE.MeshStandardMaterial({
+        map: this.maps.detailAlbedoMap,
+        normalMap: this.maps.floorNormal,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: this.maps.floorRough,
+        roughness: 0.78,
+        metalness: 0.06,
+        envMapIntensity: 0.9
+      })
+    );
+    this.vrFloor.rotation.x = -Math.PI * 0.5;
+    this.vrFloor.position.y = 0;
+    this.vrFloor.receiveShadow = true;
+    this.vrFloor.userData.skipRealism = true;
+    scene.add(this.vrFloor);
+
+    this.arShadowFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(24, 24),
+      new THREE.ShadowMaterial({ opacity: 0.52 })
+    );
+    this.arShadowFloor.rotation.x = -Math.PI * 0.5;
+    this.arShadowFloor.position.y = 0.001;
+    this.arShadowFloor.receiveShadow = true;
+    this.arShadowFloor.visible = false;
+    this.arShadowFloor.userData.skipRealism = true;
+    scene.add(this.arShadowFloor);
 
     // 6. Desktop Post-Processing (Depth Blur + Motion Blur)
     this._prevCamPos = new THREE.Vector3();
     this._prevCamQuat = new THREE.Quaternion();
     this._hasPrevCam = false;
-    this._prevFrameRT = null;
-    this.composer = null;
-    this.bokehPass = null;
-    this.motionPass = null;
+    this._sunAngle = 0.65;
     this._initPostProcessing();
   }
 
@@ -225,22 +293,15 @@ export class VisualsManager {
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(this.renderPass);
 
-    // Depth Blur (Depth of Field)
     this.bokehPass = new BokehPass(this.scene, this.camera, {
       focus: this.settings.focusDist,
       aperture: this.settings.aperture,
-      maxblur: 0.0065
+      maxblur: 0.014
     });
     this.bokehPass.enabled = this.settings.depthBlur;
     this.composer.addPass(this.bokehPass);
 
-    // Motion Blur
-    this._prevFrameRT = new THREE.WebGLRenderTarget(w, h, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter
-    });
     this.motionPass = new ShaderPass(MotionBlurShader);
-    this.motionPass.uniforms.tPrev.value = this._prevFrameRT.texture;
     this.motionPass.uniforms.uStrength.value = this.settings.motionStrength;
     this.motionPass.enabled = this.settings.motionBlur;
     this.composer.addPass(this.motionPass);
@@ -249,40 +310,33 @@ export class VisualsManager {
     this.composer.addPass(this.outputPass);
   }
 
-  /**
-   * Upgrades materials on any spawned primitive or imported GLB with realistic
-   * micro-normal/roughness mapping, anisotropic texture filtering, & shadow casting.
-   */
   enhanceObject(root) {
     if (!root) return root;
     root.traverse((obj) => {
       if (!obj.isMesh || obj.userData?.isVsplat || obj.userData?.skipRealism) return;
       obj.castShadow = true;
       obj.receiveShadow = true;
+      obj.frustumCulled = false;
 
       const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
       for (let i = 0; i < mats.length; i++) {
         const m = mats[i];
         if (!m || m.isShaderMaterial || m.isMeshBasicMaterial) continue;
 
-        if (m.map) {
-          m.map.colorSpace = THREE.SRGBColorSpace;
-          m.map.anisotropy = this.maxAniso;
-          m.map.needsUpdate = true;
-        }
+        if (m.map) { m.map.colorSpace = THREE.SRGBColorSpace; m.map.anisotropy = this.maxAniso; m.map.needsUpdate = true; }
         if (m.normalMap) m.normalMap.anisotropy = this.maxAniso;
         if (m.roughnessMap) m.roughnessMap.anisotropy = this.maxAniso;
 
         if (!m.normalMap && m.isMeshStandardMaterial) {
           m.normalMap = this.maps.normalMap;
-          m.normalScale = new THREE.Vector2(0.18, 0.18);
+          m.normalScale = new THREE.Vector2(0.42, 0.42);
         }
         if (!m.roughnessMap && m.isMeshStandardMaterial) {
           m.roughnessMap = this.maps.roughnessMap;
-          if (m.roughness === undefined || m.roughness > 0.85) m.roughness = 0.52;
+          if (m.roughness === undefined || m.roughness > 0.85) m.roughness = 0.48;
         }
         if ('envMapIntensity' in m) {
-          m.envMapIntensity = Math.max(m.envMapIntensity || 1.0, 1.2);
+          m.envMapIntensity = Math.max(m.envMapIntensity || 1.0, 1.38);
         }
         m.needsUpdate = true;
       }
@@ -293,7 +347,6 @@ export class VisualsManager {
   setShadowsEnabled(v) {
     this.settings.shadows = !!v;
     this.sunLight.castShadow = this.settings.shadows;
-    this.shadowFloor.visible = this.settings.shadows;
     this.renderer.shadowMap.enabled = this.settings.shadows;
   }
 
@@ -312,25 +365,44 @@ export class VisualsManager {
     this.renderer.toneMappingExposure = this.settings.exposure;
   }
 
+  setHasSpzScene(hasSpz) {
+    // When an SPZ room is loaded in VR, hide the synthetic sky/floor so SPZ isn't occluded
+    const showEnv = !hasSpz && !this._isAR;
+    this.vrFloor.visible = showEnv;
+    this.skyDome.visible = showEnv;
+    this.arShadowFloor.visible = !showEnv;
+  }
+
   setARMode(isAR) {
-    this.shadowFloor.material.opacity = isAR ? 0.48 : 0.36;
-    this.scene.environmentIntensity = isAR ? 0.85 : 0.95;
+    this._isAR = !!isAR;
+    this.vrFloor.visible = !isAR && !this._hasSpz;
+    this.skyDome.visible = !isAR && !this._hasSpz;
+    this.arShadowFloor.visible = isAR || !!this._hasSpz;
+    this.scene.fog = isAR ? null : new THREE.FogExp2(0x64748b, 0.018);
   }
 
   update(dt, headPos, headFwd, entities = []) {
-    // Keep shadow frustum centered near user so shadows stay razor-sharp when walking
-    if (headPos && this.settings.shadows) {
-      const cx = Math.round(headPos.x * 4) * 0.25;
-      const cz = Math.round(headPos.z * 4) * 0.25;
-      this.sunLight.position.set(cx + 3.2, 5.8, cz + 3.0);
-      this.sunLight.target.position.set(cx, 0, cz);
-      this.sunLight.target.updateMatrixWorld();
-      this.shadowFloor.position.set(cx, 0.001, cz);
+    if (this.settings.dynamicSun) {
+      this._sunAngle += dt * 0.08;
     }
 
-    // Auto-focus Depth Blur smoothly onto nearest object in front of camera
+    const cx = headPos ? Math.round(headPos.x * 4) * 0.25 : 0;
+    const cz = headPos ? Math.round(headPos.z * 4) * 0.25 : 0;
+    const sunX = Math.cos(this._sunAngle) * 3.8;
+    const sunZ = Math.sin(this._sunAngle) * 3.8;
+
+    this.sunLight.position.set(cx + sunX, 5.4, cz + sunZ);
+    this.sunLight.target.position.set(cx, 0, cz);
+    this.sunLight.target.updateMatrixWorld();
+    this.arShadowFloor.position.set(cx, 0.001, cz);
+
+    if (headPos) {
+      this.skyDome.position.set(headPos.x, 0, headPos.z);
+    }
+
+    // Smooth auto-focus Depth Blur onto nearest object in front of camera
     if (this.bokehPass?.enabled && headPos && headFwd) {
-      let targetFocus = 1.6;
+      let targetFocus = 1.4;
       let bestScore = Infinity;
       const toObj = new THREE.Vector3();
       for (let i = 0; i < entities.length; i++) {
@@ -338,18 +410,18 @@ export class VisualsManager {
         if (!e?.group?.parent) continue;
         toObj.subVectors(e.group.position, headPos);
         const dist = toObj.length();
-        if (dist < 0.2 || dist > 12) continue;
+        if (dist < 0.2 || dist > 10) continue;
         const align = toObj.dot(headFwd) / dist;
-        if (align > 0.72) {
-          const score = dist * (1.2 - align);
+        if (align > 0.65) {
+          const score = dist * (1.25 - align);
           if (score < bestScore) { bestScore = score; targetFocus = dist; }
         }
       }
-      this.settings.focusDist += (targetFocus - this.settings.focusDist) * Math.min(1, dt * 6.0);
+      this.settings.focusDist += (targetFocus - this.settings.focusDist) * Math.min(1, dt * 8.0);
       this.bokehPass.uniforms.focus.value = this.settings.focusDist;
     }
 
-    // Compute camera angular/linear velocity for Motion Blur
+    // Screen-space camera velocity for Motion Blur
     if (this.motionPass?.enabled && !this.renderer.xr.isPresenting) {
       if (!this._hasPrevCam) {
         this._prevCamPos.copy(this.camera.position);
@@ -361,10 +433,11 @@ export class VisualsManager {
         const dp = this.camera.position.clone().sub(this._prevCamPos);
         const rightMove = dp.dot(new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion));
         const upMove = dp.dot(new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion));
-        this.motionPass.uniforms.uVelocity.value.set(
-          THREE.MathUtils.clamp(-eul.y * 0.45 + rightMove * 0.25, -0.05, 0.05),
-          THREE.MathUtils.clamp(eul.x * 0.45 + upMove * 0.25, -0.05, 0.05)
-        );
+
+        const vx = THREE.MathUtils.clamp(-eul.y * 0.65 - rightMove * 0.35, -0.05, 0.05);
+        const vy = THREE.MathUtils.clamp(eul.x * 0.65 - upMove * 0.35, -0.05, 0.05);
+        this.motionPass.uniforms.uVelocity.value.lerp(new THREE.Vector2(vx, vy), 0.55);
+
         this._prevCamPos.copy(this.camera.position);
         this._prevCamQuat.copy(this.camera.quaternion);
       }
@@ -384,14 +457,15 @@ export class VisualsManager {
     if (!this.composer) return;
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(w, h);
-    this._prevFrameRT?.setSize(w, h);
   }
 
   dispose() {
     this._envRT?.dispose();
-    this._prevFrameRT?.dispose();
     this.composer?.dispose?.();
     this.maps.roughnessMap.dispose();
     this.maps.normalMap.dispose();
+    this.maps.detailAlbedoMap.dispose();
+    this.maps.floorRough.dispose();
+    this.maps.floorNormal.dispose();
   }
 }

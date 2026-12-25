@@ -13,6 +13,7 @@ export function initToolbar(APP) {
   group.name = 'VR_SPAWN_TOOLBAR';
   group.visible = false;
   group.renderOrder = 995;
+  group.userData.skipRealism = true;
   APP.scene.add(group);
 
   const backMesh = new THREE.Mesh(
@@ -20,6 +21,7 @@ export function initToolbar(APP) {
     new THREE.MeshBasicMaterial({ color: 0x09131f, transparent: true, opacity: 0.94, side: THREE.DoubleSide })
   );
   backMesh.position.z = -0.004;
+  backMesh.userData.skipRealism = true;
   group.add(backMesh);
 
   const borderMesh = new THREE.LineSegments(
@@ -40,6 +42,7 @@ export function initToolbar(APP) {
     new THREE.MeshBasicMaterial({ map: headerTex, transparent: true })
   );
   headerMesh.position.set(0, PANEL_H * 0.5 - 0.036, 0.002);
+  headerMesh.userData.skipRealism = true;
   group.add(headerMesh);
 
   function roundRect(ctx, x, y, w, h, r) {
@@ -59,10 +62,10 @@ export function initToolbar(APP) {
   // =========================================================================
   // FOLDER-BASED GLB DISCOVERY (assets/models/<folder>/*.glb)
   // =========================================================================
-  const repoModels = new Map(); // id -> { id, label, folder, url, catalogId }
+  const repoModels = new Map();
   let activeFolder = 'All';
   let folderOffset = 0;
-  let activeTab = 'spawn'; // 'spawn' | 'scene'
+  let activeTab = 'spawn';
   let spawnPage = 0;
   let scenePage = 0;
   let buttons = [];
@@ -112,8 +115,7 @@ export function initToolbar(APP) {
     if (!location.hostname.endsWith('github.io')) return;
     try {
       const owner = location.hostname.split('.')[0];
-      const parts = location.pathname.split('/').filter(Boolean);
-      const repo = parts[0];
+      const repo = location.pathname.split('/').filter(Boolean)[0];
       if (!owner || !repo) return;
       const cleanRel = basePath.replace(/^\.?\//, '').replace(/\/+$/, '');
       const walk = async (apiPath, subFolder) => {
@@ -122,11 +124,8 @@ export function initToolbar(APP) {
         const items = await res.json();
         if (!Array.isArray(items)) return;
         for (const it of items) {
-          if (it.type === 'dir') {
-            await walk(it.path, subFolder ? `${subFolder}/${it.name}` : it.name);
-          } else if (it.type === 'file' && /\.glb$/i.test(it.name)) {
-            addRepoEntry(subFolder || 'models', it.name, it.download_url || `./${it.path}`);
-          }
+          if (it.type === 'dir') await walk(it.path, subFolder ? `${subFolder}/${it.name}` : it.name);
+          else if (it.type === 'file' && /\.glb$/i.test(it.name)) addRepoEntry(subFolder || 'models', it.name, it.download_url || `./${it.path}`);
         }
       };
       await walk(cleanRel, '');
@@ -137,48 +136,35 @@ export function initToolbar(APP) {
     const base = basePath.replace(/\/?$/, '/');
     repoModels.clear();
 
-    // 1) Optional manifest.json inside assets/models/
     try {
       const res = await fetch(base + 'manifest.json');
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
           for (const item of data) {
-            const p = String(item || '').replace(/^\/+/, '');
-            const segs = p.split('/');
-            const folder = segs.length > 1 ? segs.slice(0, -1).join('/') : 'models';
-            addRepoEntry(folder, segs[segs.length - 1], base + p);
+            const p = String(item || '').replace(/^\/+/, ''), segs = p.split('/');
+            addRepoEntry(segs.length > 1 ? segs.slice(0, -1).join('/') : 'models', segs[segs.length - 1], base + p);
           }
         } else if (data && typeof data === 'object') {
           for (const [folder, files] of Object.entries(data)) {
             if (!Array.isArray(files)) continue;
             for (const f of files) {
               const clean = String(f || '').replace(/^\/+/, '');
-              const url = clean.includes('/') ? base + clean : `${base}${folder}/${clean}`;
-              addRepoEntry(folder, clean, url);
+              addRepoEntry(folder, clean, clean.includes('/') ? base + clean : `${base}${folder}/${clean}`);
             }
           }
         }
       }
     } catch (_) {}
 
-    // 2) Live server HTML directory listing fallback
-    if (repoModels.size === 0) {
-      await scanAutoIndex(base, '', 0);
-    }
-
-    // 3) GitHub Pages API fallback
-    if (repoModels.size === 0) {
-      await scanGitHubPages(base);
-    }
+    if (repoModels.size === 0) await scanAutoIndex(base, '', 0);
+    if (repoModels.size === 0) await scanGitHubPages(base);
 
     if (group.visible && activeTab === 'spawn') rebuildButtons();
     return repoModels.size;
   }
 
-  if (APP.importer && !APP.importer.discoverRepoModels) {
-    APP.importer.discoverRepoModels = discoverRepoModels;
-  }
+  if (APP.importer) APP.importer.discoverRepoModels = discoverRepoModels;
 
   // =========================================================================
   // UI DRAWING & BUTTON MANAGEMENT
@@ -260,6 +246,7 @@ export function initToolbar(APP) {
       new THREE.MeshBasicMaterial({ map: tex, transparent: true })
     );
     mesh.position.set(x, y, 0.004);
+    mesh.userData.skipRealism = true;
     buttonsGroup.add(mesh);
 
     const btn = { mesh, w, h, label, sub, accent, active, onClick, canvas, ctx, tex, hovered: false, pressed: false, pressT: 0 };
@@ -278,11 +265,23 @@ export function initToolbar(APP) {
     buttons = [];
   }
 
+  function computeVisibleBox(root) {
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3(), tmp = new THREE.Box3();
+    root.traverse((o) => {
+      if (!o.isMesh || !o.geometry) return;
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      if (!o.geometry.boundingBox || o.geometry.boundingBox.isEmpty()) return;
+      tmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+      box.union(tmp);
+    });
+    return box;
+  }
+
   async function spawnEntryInFront(entry) {
     if (!APP.importer) return;
     let spawnId = entry.id;
 
-    // Lazy-load & cache folder GLB on first click inside VR!
     if (entry.isRepo) {
       if (loadingModelId) return;
       if (!entry.catalogId) {
@@ -295,19 +294,24 @@ export function initToolbar(APP) {
           const parsed = await new Promise((resolve, reject) => APP.gltfLoader.parse(bytes, '', resolve, reject));
 
           const tpl = parsed.scene;
-          tpl.updateMatrixWorld(true);
-          const box = new THREE.Box3().setFromObject(tpl);
+          const box = computeVisibleBox(tpl);
           let unitFactor = 1.0;
           if (!box.isEmpty()) {
             const sz = new THREE.Vector3(); box.getSize(sz);
             const maxDim = Math.max(sz.x, sz.y, sz.z);
             if (maxDim > 80) unitFactor = 0.001;
-            else if (maxDim > 8) unitFactor = 0.01;
-            else if (maxDim < 0.015 && maxDim > 0) unitFactor = 0.35 / maxDim;
+            else if (maxDim > 20) unitFactor = 0.01;
+            else if (maxDim < 0.01 && maxDim > 0) unitFactor = 0.25 / maxDim;
           }
 
           const catId = `repo_cat_${entry.id}`;
-          APP.importer.modelCatalog.set(catId, { id: catId, label: entry.label, template: tpl, unitFactor });
+          APP.importer.modelCatalog.set(catId, {
+            id: catId,
+            label: entry.label,
+            template: tpl,
+            animations: parsed.animations || [],
+            unitFactor
+          });
           entry.catalogId = catId;
         } catch (err) {
           loadingModelId = null;
@@ -320,7 +324,6 @@ export function initToolbar(APP) {
       spawnId = entry.catalogId;
     }
 
-    // Spawn cleanly in front of the user at real size!
     const ent = APP.importer.spawnEntity(spawnId, null, { floating: true });
     if (ent) {
       APP.entities.push(ent);
@@ -337,13 +340,8 @@ export function initToolbar(APP) {
       isRepo: false
     }));
     const repos = Array.from(repoModels.values()).map((r) => ({
-      id: r.id,
-      label: r.label,
-      folder: r.folder,
-      url: r.url,
-      catalogId: r.catalogId,
-      isRepo: true,
-      get catalogRef() { return r; }
+      id: r.id, label: r.label, folder: r.folder, url: r.url, catalogId: r.catalogId,
+      isRepo: true, get catalogRef() { return r; }
     }));
     return [...builtins, ...repos];
   }
@@ -365,7 +363,7 @@ export function initToolbar(APP) {
       onClick: () => { activeTab = 'scene'; rebuildButtons(); }
     });
 
-    const cols = 3, gapX = 0.014, gapY = 0.012;
+    const cols = 3, gapX = 0.014;
     const cellW = (gridW - gapX * (cols - 1)) / cols;
     const startX = -gridW * 0.5 + cellW * 0.5;
 
@@ -374,7 +372,6 @@ export function initToolbar(APP) {
       const folders = ['All', ...Array.from(new Set(allEntries.map((e) => e.folder)))];
       if (!folders.includes(activeFolder)) activeFolder = 'All';
 
-      // Folder Filter Pills Row (max 4 pills at a time; last pill cycles if >4 folders)
       const fY = 0.124;
       const maxPills = folders.length > 4 ? 3 : folders.length;
       const visibleFolders = folders.slice(folderOffset, folderOffset + maxPills);
@@ -403,26 +400,18 @@ export function initToolbar(APP) {
       spawnPage = THREE.MathUtils.clamp(spawnPage, 0, totalPages - 1);
       const slice = filtered.slice(spawnPage * ITEMS_PER_PAGE, spawnPage * ITEMS_PER_PAGE + ITEMS_PER_PAGE);
 
-      const cellH = 0.082;
-      const rowYs = [0.056, -0.038];
+      const cellH = 0.082, rowYs = [0.056, -0.038];
       slice.forEach((entry, i) => {
         const col = i % cols, row = Math.floor(i / cols);
         const accent = entry.id === 'builtin_sphere' ? '#38bdf8' : (entry.builtin ? '#14b8a6' : (entry.isRepo ? '#a855f7' : '#f59e0b'));
         makeButton({
-          x: startX + col * (cellW + gapX),
-          y: rowYs[row],
-          w: cellW, h: cellH,
-          label: entry.label,
-          sub: entry.folder,
-          accent,
+          x: startX + col * (cellW + gapX), y: rowYs[row], w: cellW, h: cellH,
+          label: entry.label, sub: entry.folder, accent,
           onClick: () => spawnEntryInFront(entry.isRepo ? entry.catalogRef : entry)
         });
       });
 
-      // Pagination + Rescan folders row
-      const navY = -0.112;
-      const nW = (gridW - 0.024) / 3;
-      const nX = -gridW * 0.5 + nW * 0.5;
+      const navY = -0.112, nW = (gridW - 0.024) / 3, nX = -gridW * 0.5 + nW * 0.5;
       if (totalPages > 1) {
         makeButton({ x: nX, y: navY, w: nW, h: 0.038, label: '< Prev', accent: '#64748b', onClick: () => { spawnPage = (spawnPage - 1 + totalPages) % totalPages; rebuildButtons(); } });
         makeButton({ x: nX + (nW + 0.012), y: navY, w: nW, h: 0.038, label: 'Rescan', accent: '#a855f7', onClick: () => discoverRepoModels('./assets/models/') });
@@ -438,27 +427,18 @@ export function initToolbar(APP) {
       scenePage = THREE.MathUtils.clamp(scenePage, 0, totalPages - 1);
       const slice = items.slice(scenePage * ITEMS_PER_PAGE, scenePage * ITEMS_PER_PAGE + ITEMS_PER_PAGE);
 
-      const cellH = 0.064;
-      const rowYs = [0.110, 0.036];
+      const cellH = 0.064, rowYs = [0.110, 0.036];
       slice.forEach((item, i) => {
         const col = i % cols, row = Math.floor(i / cols);
         const accent = item.type === 'spz' ? '#a855f7' : (item.type === 'vsplat' ? '#f59e0b' : '#38bdf8');
         makeButton({
-          x: startX + col * (cellW + gapX),
-          y: rowYs[row],
-          w: cellW, h: cellH,
-          label: item.label,
-          sub: item.type.toUpperCase(),
-          accent,
-          active: sel?.id === item.id,
+          x: startX + col * (cellW + gapX), y: rowYs[row], w: cellW, h: cellH,
+          label: item.label, sub: item.type.toUpperCase(), accent, active: sel?.id === item.id,
           onClick: () => { APP.importer?.selectItem(item.id); rebuildButtons(); }
         });
       });
 
-      const tGap = 0.012;
-      const r1Y = -0.040;
-      const r1W = (gridW - tGap * 2) / 3;
-      const r1X = -gridW * 0.5 + r1W * 0.5;
+      const tGap = 0.012, r1Y = -0.040, r1W = (gridW - tGap * 2) / 3, r1X = -gridW * 0.5 + r1W * 0.5;
       const dragOn = !!APP.importer?.moveSelectedMode;
 
       makeButton({
@@ -479,19 +459,14 @@ export function initToolbar(APP) {
         onClick: () => { if (APP.importer?.scaleSelected(1.19)) drawHeader(`Scale: ${sel?.object?.scale?.x?.toFixed(2)}x`); }
       });
 
-      const r2Y = -0.098;
-      const r2W = (gridW - tGap * 3) / 4;
-      const r2X = -gridW * 0.5 + r2W * 0.5;
+      const r2Y = -0.098, r2W = (gridW - tGap * 3) / 4, r2X = -gridW * 0.5 + r2W * 0.5;
       makeButton({ x: r2X, y: r2Y, w: r2W, h: 0.046, label: 'Rot -45°', accent: '#f59e0b', onClick: () => APP.importer?.rotateSelectedY(-45) });
       makeButton({ x: r2X + (r2W + tGap), y: r2Y, w: r2W, h: 0.046, label: 'Rot +45°', accent: '#f59e0b', onClick: () => APP.importer?.rotateSelectedY(45) });
       makeButton({ x: r2X + 2 * (r2W + tGap), y: r2Y, w: r2W, h: 0.046, label: 'Reset', accent: '#64748b', onClick: () => APP.importer?.resetSelected() });
       makeButton({
         x: r2X + 3 * (r2W + tGap), y: r2Y, w: r2W, h: 0.046, label: 'Delete', accent: '#ef4444',
         onClick: () => {
-          APP.importer?.deleteSelected((ent) => {
-            const idx = APP.entities.indexOf(ent);
-            if (idx >= 0) APP.entities.splice(idx, 1);
-          });
+          APP.importer?.deleteSelected((ent) => { const idx = APP.entities.indexOf(ent); if (idx >= 0) APP.entities.splice(idx, 1); });
           rebuildButtons();
         }
       });
@@ -503,7 +478,6 @@ export function initToolbar(APP) {
       drawHeader(sel ? `Selected: ${sel.label} (${sel.object.scale.x.toFixed(2)}x)` : 'Tap any SPZ / VSplat / GLB');
     }
 
-    // Footer row
     const utilY = -0.218;
     const utilSpecs = [
       {
@@ -518,8 +492,7 @@ export function initToolbar(APP) {
       },
       {
         label: APP.vrArms?.isEnabled?.() !== false ? 'Arms: ON' : 'Arms: OFF',
-        accent: '#38bdf8',
-        active: APP.vrArms?.isEnabled?.() !== false,
+        accent: '#38bdf8', active: APP.vrArms?.isEnabled?.() !== false,
         onClick: () => { if (APP.vrArms) APP.vrArms.setEnabled(!APP.vrArms.isEnabled()); rebuildButtons(); }
       },
       {
@@ -527,19 +500,11 @@ export function initToolbar(APP) {
         accent: '#a855f7',
         onClick: () => { APP.turnMode = APP.turnMode === 'smooth' ? 'snap' : 'smooth'; rebuildButtons(); }
       },
-      {
-        label: 'Close', accent: '#94a3b8',
-        onClick: () => setVisible(false)
-      }
+      { label: 'Close', accent: '#94a3b8', onClick: () => setVisible(false) }
     ];
-    const uGap = 0.012;
-    const uW = (gridW - uGap * (utilSpecs.length - 1)) / utilSpecs.length;
-    const uStartX = -gridW * 0.5 + uW * 0.5;
+    const uGap = 0.012, uW = (gridW - uGap * (utilSpecs.length - 1)) / utilSpecs.length, uStartX = -gridW * 0.5 + uW * 0.5;
     utilSpecs.forEach((spec, idx) => {
-      makeButton({
-        x: uStartX + idx * (uW + uGap), y: utilY, w: uW, h: 0.052,
-        label: spec.label, accent: spec.accent, active: !!spec.active, onClick: spec.onClick
-      });
+      makeButton({ x: uStartX + idx * (uW + uGap), y: utilY, w: uW, h: 0.052, label: spec.label, accent: spec.accent, active: !!spec.active, onClick: spec.onClick });
     });
   }
 
@@ -547,13 +512,13 @@ export function initToolbar(APP) {
   function makeRayHelper(color) {
     const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]);
     const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.78 }));
-    line.visible = false; line.renderOrder = 996;
+    line.visible = false; line.renderOrder = 996; line.userData.skipRealism = true;
     APP.scene.add(line);
     const dot = new THREE.Mesh(
       new THREE.SphereGeometry(0.008, 10, 10),
       new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false })
     );
-    dot.visible = false; dot.renderOrder = 997;
+    dot.visible = false; dot.renderOrder = 997; dot.userData.skipRealism = true;
     APP.scene.add(dot);
     return { line, dot };
   }
@@ -572,9 +537,7 @@ export function initToolbar(APP) {
       handHoverState.left = null; handHoverState.right = null;
       rays.left.line.visible = false; rays.left.dot.visible = false;
       rays.right.line.visible = false; rays.right.dot.visible = false;
-    } else {
-      rebuildButtons();
-    }
+    } else rebuildButtons();
   }
 
   function summonInFrontOfUser(forceShow = true) {

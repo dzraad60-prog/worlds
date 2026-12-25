@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import * as SparkMod from '@sparkjsdev/spark';
 import { VSplatLoader, SplatClipLoader } from '@viggle/splat-engine-three';
 
@@ -350,15 +351,29 @@ function createCheckeredSphereTexture() {
   const c = document.createElement('canvas'); c.width = 512; c.height = 256;
   const ctx = c.getContext('2d');
   const grad = ctx.createLinearGradient(0, 0, 512, 256);
-  grad.addColorStop(0, '#0ea5e9'); grad.addColorStop(0.5, '#38bdf8'); grad.addColorStop(1, '#14b8a6');
+  grad.addColorStop(0, '#0284c7'); grad.addColorStop(0.5, '#38bdf8'); grad.addColorStop(1, '#0d9488');
   ctx.fillStyle = grad; ctx.fillRect(0, 0, 512, 256);
-  ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 5;
   for (let x = 0; x <= 512; x += 64) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 256); ctx.stroke(); }
   for (let y = 0; y <= 256; y += 64) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(512, y); ctx.stroke(); }
-  ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(0, 122, 512, 12);
+  ctx.fillStyle = 'rgba(255,255,255,0.9)'; ctx.fillRect(0, 122, 512, 12);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+function computeVisibleMeshBox(root) {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  const temp = new THREE.Box3();
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry) return;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    if (!o.geometry.boundingBox || o.geometry.boundingBox.isEmpty()) return;
+    temp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+    box.union(temp);
+  });
+  return box;
 }
 
 // ============================================================================
@@ -369,6 +384,7 @@ export class ImportManager {
     scene, renderer, camera, isQuest = false,
     getHeadPose = null,
     onEnhanceObject = null,
+    onSpzChange = null,
     onStatus = () => {}, onError = () => {},
     onCatalogChange = () => {}, onSceneChange = () => {}
   }) {
@@ -378,6 +394,7 @@ export class ImportManager {
     this.isQuest = isQuest;
     this.getHeadPose = getHeadPose;
     this.onEnhanceObject = onEnhanceObject;
+    this.onSpzChange = onSpzChange;
     this.onStatus = onStatus;
     this.onError = onError;
     this.onCatalogChange = onCatalogChange;
@@ -395,10 +412,10 @@ export class ImportManager {
     this.sparkConfig = { ...LITE_PRESETS[this.sparkPreset] };
     this.spzTransform = { x: 0, y: 0, z: 0, rotYDeg: 0, scale: 1, flipped: false };
 
-    // VSplat + Skeleton Data (NEVER rendered as a mesh!)
+    // VSplat + Hidden Retarget Skeleton
     this.vsplatGroup = new THREE.Group();
     this.vsplatGroup.name = 'VSPLAT_RETARGET_ROOT';
-    this.vsplatGroup.position.set(0, 0, -1.55);
+    this.vsplatGroup.position.set(0, 0, -1.65);
     this.scene.add(this.vsplatGroup);
 
     this.skeletonUrl = './assets/models/skeleton.glb';
@@ -409,9 +426,10 @@ export class ImportManager {
     this.animPlaying = true;
     this.skeletonYawOffset = 0;
 
-    // Spawnable GLB Catalog & Scene Selection
+    // Spawnable GLB Catalog, Mixers & Scene Selection
     this.modelCatalog = new Map();
     this.sceneItems = new Map();
+    this.mixers = [];
     this.selectedId = null;
     this.moveSelectedMode = false;
     this._entitySeq = 1;
@@ -425,10 +443,7 @@ export class ImportManager {
     this._initSparkRenderer();
   }
 
-  /**
-   * Computes a comfortable spawn point right in front of the user (never inside their spot or far away).
-   */
-  getFrontSpawnPose(dist = 0.72, yOffset = -0.16) {
+  getFrontSpawnPose(dist = 0.92, yOffset = -0.18) {
     const hp = this.getHeadPose?.() || null;
     const headPos = hp?.headPos ? hp.headPos.clone() : this.camera.getWorldPosition(new THREE.Vector3());
     const headFwd = hp?.headFwd ? hp.headFwd.clone() : this.camera.getWorldDirection(new THREE.Vector3());
@@ -506,6 +521,7 @@ export class ImportManager {
     this.unloadSpz();
     this.activeSpz = splat; this.activeSpzName = fileName;
     this.scene.add(splat); this.applySpzTransform(); this.snapSpzFloorToZero();
+    this.onSpzChange?.(true);
 
     this.registerSceneItem({ id: 'scene_spz', label: `SPZ: ${fileName.replace(/\.[^.]+$/, '').slice(0, 14)}`, type: 'spz', object: splat });
     this.selectItem('scene_spz');
@@ -517,6 +533,7 @@ export class ImportManager {
     if (this.activeSpz) {
       this.scene.remove(this.activeSpz); this.activeSpz.dispose?.();
       this.activeSpz = null; this.activeSpzName = '';
+      this.onSpzChange?.(false);
       this.unregisterSceneItem('scene_spz');
     }
   }
@@ -572,7 +589,7 @@ export class ImportManager {
   async loadSkeletonFromBytes(bytes, name = 'skeleton.glb') {
     this.skeletonBytes = bytes.slice(0);
     this.skelData = parseSkeletonData(this.skeletonBytes);
-    this.onStatus(`Retarget skeleton parsed (${name}, ${this.skelData.joints.length} joints, no mesh)`);
+    this.onStatus(`Retarget skeleton parsed (${name}, ${this.skelData.joints.length} joints, hidden)`);
     return this.skelData;
   }
 
@@ -605,7 +622,6 @@ export class ImportManager {
     this.vsplatModel = model;
     this.vsplatGroup.add(model);
 
-    // Place VSplat cleanly in front of user on the floor, facing the user
     const { pos, rigY } = this.getFrontSpawnPose(1.55, 0);
     this.vsplatGroup.position.set(pos.x, rigY, pos.z);
     const hp = this.getHeadPose?.()?.headPos || this.camera.position;
@@ -642,7 +658,6 @@ export class ImportManager {
   async loadAnimationFromBytes(bytes, fileName = 'anim.fbx') {
     const lower = fileName.toLowerCase();
     let clip = null;
-
     if (lower.endsWith('.fbx')) {
       if (!this.skelData) await this.loadSkeletonFromUrl(this.skeletonUrl);
       this.onStatus(`Retargeting ${fileName} -> skeleton.glb...`);
@@ -736,7 +751,7 @@ export class ImportManager {
   }
 
   // --------------------------------------------------------------------------
-  // 5. GLB MODEL CATALOG & REAL-SIZE SPAWNER
+  // 5. GLB MODEL CATALOG & REAL-SIZE SPAWNER (WITH SkeletonUtils.clone!)
   // --------------------------------------------------------------------------
   async importGlbToCatalog(file) {
     if (!file) return null;
@@ -745,22 +760,20 @@ export class ImportManager {
     const cleanLabel = file.name.replace(/\.glb$/i, '').slice(0, 16);
     const id = 'glb_' + cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + this.modelCatalog.size;
 
-    // Keep REAL 1:1 meter size! Only normalize obvious non-meter units (cm/mm or microscopic).
     const tpl = parsed.scene;
-    tpl.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(tpl);
+    const box = computeVisibleMeshBox(tpl);
     let unitFactor = 1.0;
     if (!box.isEmpty()) {
       const sz = new THREE.Vector3(); box.getSize(sz);
       const maxDim = Math.max(sz.x, sz.y, sz.z);
-      if (maxDim > 80) unitFactor = 0.001;       // exported in mm -> meters
-      else if (maxDim > 8) unitFactor = 0.01;    // exported in cm -> meters
-      else if (maxDim < 0.015 && maxDim > 0) unitFactor = 0.35 / maxDim;
+      if (maxDim > 80) unitFactor = 0.001;
+      else if (maxDim > 20) unitFactor = 0.01;
+      else if (maxDim < 0.01 && maxDim > 0) unitFactor = 0.25 / maxDim;
     }
 
-    this.modelCatalog.set(id, { id, label: cleanLabel, template: tpl, unitFactor });
+    this.modelCatalog.set(id, { id, label: cleanLabel, template: tpl, animations: parsed.animations || [], unitFactor });
     this.onCatalogChange();
-    this.onStatus(`Imported "${cleanLabel}" (scale ${unitFactor === 1 ? '1:1 real' : unitFactor + 'x'})`);
+    this.onStatus(`Imported "${cleanLabel}" (1:1 real size)`);
     return id;
   }
 
@@ -777,58 +790,72 @@ export class ImportManager {
   spawnEntity(id, position = null, { floating = true } = {}) {
     const group = new THREE.Group(), seq = this._entitySeq++;
     group.name = `SPAWN_${id}_${seq}`;
-    let label = id, mass = 1.0, collider = null, broadR = 0.12, spawnYOff = -0.14;
+    let label = id, mass = 1.0, collider = null, broadR = 0.12, spawnYOff = -0.16;
 
     if (id === 'builtin_sphere') {
       const r = 0.095;
-      group.add(new THREE.Mesh(new THREE.SphereGeometry(r, 32, 24), new THREE.MeshStandardMaterial({ map: this.sphereTex, roughness: 0.25, metalness: 0.15 })));
+      group.add(new THREE.Mesh(new THREE.SphereGeometry(r, 32, 24), new THREE.MeshStandardMaterial({ map: this.sphereTex, roughness: 0.25, metalness: 0.18 })));
       label = `Sphere #${seq}`; mass = 0.75; collider = { kind: 'sphere', radius: r }; broadR = r;
     } else if (id === 'builtin_cube') {
       const s = 0.17;
-      group.add(new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.38, metalness: 0.15 })));
+      group.add(new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.36, metalness: 0.15 })));
       label = `Cube #${seq}`; mass = 1.1; collider = { kind: 'box', half: new THREE.Vector3(s * 0.5, s * 0.5, s * 0.5) }; broadR = s * 0.85;
     } else if (id === 'builtin_cylinder') {
       const r = 0.072, h = 0.21;
-      group.add(new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 28), new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.32, metalness: 0.2 })));
+      group.add(new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 28), new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.32, metalness: 0.22 })));
       label = `Cylinder #${seq}`; mass = 0.95; collider = { kind: 'cylinder', radius: r, halfH: h * 0.5 }; broadR = Math.hypot(r, h * 0.5);
     } else if (id === 'builtin_torus') {
       const majorR = 0.095, tubeR = 0.032;
-      group.add(new THREE.Mesh(new THREE.TorusGeometry(majorR, tubeR, 20, 36), new THREE.MeshStandardMaterial({ color: 0xa855f7, roughness: 0.28, metalness: 0.35 })));
+      group.add(new THREE.Mesh(new THREE.TorusGeometry(majorR, tubeR, 20, 36), new THREE.MeshStandardMaterial({ color: 0x9333ea, roughness: 0.24, metalness: 0.42 })));
       label = `Torus #${seq}`; mass = 0.7; collider = { kind: 'torus', majorR, tubeR }; broadR = majorR + tubeR;
     } else {
       const entry = this.modelCatalog.get(id); if (!entry) return null;
-      const clone = entry.template.clone(true);
+
+      // SkeletonUtils.clone preserves SkinnedMesh skeletons so rigged GLBs NEVER disappear!
+      const clone = SkeletonUtils.clone(entry.template);
       if (entry.unitFactor !== 1.0) clone.scale.multiplyScalar(entry.unitFactor);
-      clone.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(clone);
-      const half = new THREE.Vector3(0.14, 0.14, 0.14);
+      clone.traverse((o) => {
+        if (o.isMesh || o.isSkinnedMesh) {
+          o.visible = true;
+          o.frustumCulled = false;
+        }
+      });
+
+      const box = computeVisibleMeshBox(clone);
+      const half = new THREE.Vector3(0.16, 0.16, 0.16);
       if (!box.isEmpty()) {
         const sz = new THREE.Vector3(), center = new THREE.Vector3();
         box.getSize(sz); box.getCenter(center);
+        // Center horizontally & vertically cleanly around group's local origin
         clone.position.sub(center);
-        half.copy(sz).multiplyScalar(0.5);
-        broadR = half.length();
-        // Large real-size furniture/props spawn slightly lower so floor/eye view feels natural
-        if (sz.y > 0.75) spawnYOff = -0.35;
+        half.set(Math.max(0.03, sz.x * 0.5), Math.max(0.03, sz.y * 0.5), Math.max(0.03, sz.z * 0.5));
+        broadR = Math.max(half.x, half.z);
+        if (sz.y > 0.7) spawnYOff = -0.35;
       }
+
       group.add(clone);
       label = `${entry.label} #${seq}`;
       mass = THREE.MathUtils.clamp(0.4 + half.x * half.y * half.z * 32, 0.5, 25);
       collider = { kind: 'box', half };
+
+      // Play first embedded animation automatically if GLB has one (e.g. animated animal!)
+      if (entry.animations?.length) {
+        const mixer = new THREE.AnimationMixer(clone);
+        mixer.clipAction(entry.animations[0]).play();
+        this.mixers.push(mixer);
+      }
     }
 
-    // Upgrade PBR textures, micro-normal/roughness & shadows via visuals.js
     this.onEnhanceObject?.(group);
 
     if (position) {
       group.position.copy(position);
     } else {
-      const spawnDist = THREE.MathUtils.clamp(0.68 + broadR * 0.85, 0.72, 2.2);
-      const { pos } = this.getFrontSpawnPose(spawnDist, spawnYOff);
-      // Keep large real-size props resting cleanly above floor
-      if (collider?.half && pos.y - collider.half.y < 0.02) {
-        pos.y = collider.half.y + 0.02;
-      }
+      // Always place comfortably in front of the user (0.85m + half-width ahead, NEVER inside user!)
+      const spawnDist = THREE.MathUtils.clamp(0.85 + broadR, 0.95, 3.0);
+      const { pos, rigY } = this.getFrontSpawnPose(spawnDist, spawnYOff);
+      const minLocalY = collider?.kind === 'sphere' ? collider.radius : (collider?.half?.y || 0.15);
+      if (pos.y - minLocalY < rigY + 0.02) pos.y = rigY + minLocalY + 0.02;
       group.position.copy(pos);
     }
 
@@ -849,10 +876,19 @@ export class ImportManager {
   update(dt) {
     if (this.spark) this.spark.preUpdate = !this.renderer.xr.isPresenting;
     if (this.vsplatModel && !this.vsplatModel.paused) this.vsplatModel.update?.(dt);
+    for (let i = 0; i < this.mixers.length; i++) this.mixers[i].update(dt);
 
     const sel = this.getSelectedItem();
     if (sel?.object?.parent) {
-      this._selBox.setFromObject(sel.object);
+      if (sel.entity?.collider?.half) {
+        // Stable world box for skinned/animated GLBs too
+        const h = sel.entity.collider.half, s = sel.object.scale;
+        const r = Math.max(h.x * s.x, h.y * s.y, h.z * s.z);
+        this._selBox.setFromCenterAndSize(sel.object.position, new THREE.Vector3(h.x * s.x * 2, h.y * s.y * 2, h.z * s.z * 2));
+        if (!Number.isFinite(r) || r <= 0) this._selBox.setFromObject(sel.object);
+      } else {
+        this._selBox.setFromObject(sel.object);
+      }
       if (!this._selBox.isEmpty()) {
         this._selHelper.visible = true;
         this._selHelper.material.color.setHex(this.moveSelectedMode ? 0x22c55e : 0x38bdf8);
