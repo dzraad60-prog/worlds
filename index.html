@@ -198,11 +198,10 @@
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
     import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
-    import { VisualsManager } from './visuals.js';
     import { ImportManager, LITE_PRESETS } from './import.js';
     import { initHands } from './hands.js';
     import { initToolbar } from './toolbar.js';
-    import { initRealism } from './realism.js';
+    import { createVisuals, initRealism } from './realism.js';
 
     const canvas = document.getElementById('view');
     const panel = document.getElementById('panel');
@@ -258,7 +257,7 @@
     controls.target.set(0, 1.05, -1.05);
     controls.update();
 
-    const visuals = new VisualsManager({ renderer, scene, camera, isQuest });
+    const visuals = createVisuals({ renderer, scene, camera });
 
     // =========================================================================
     // 2. SHARED APP CONTEXT

@@ -1,13 +1,179 @@
 // Splat-friendly port of the "Quest XR effects" realism code.
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---- replaces visuals.js: lights + the demo's composite pass, in VR too ----
+export function createVisuals({ renderer, scene, camera }) {
+  renderer.toneMapping = THREE.NoToneMapping; // keeps splat colours true
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmrem.dispose();
+  const sun = new THREE.DirectionalLight(0xffdcb0, 2.2);
+  sun.position.set(-3, 4, 1); sun.castShadow = true;
+  const grid = new THREE.GridHelper(10, 20, 0x475569, 0x334155);
+  scene.add(sun, new THREE.HemisphereLight(0xfff1e0, 0x3a2a20, 0.8), grid);
+  const post = {
+    dof: { n: 'Depth of field', on: true, v: 0.5 },
+    mb:  { n: 'Motion blur', on: true, v: 0.6 },
+    ao:  { n: 'SSAO', on: false, v: 0.3 }
+  };
+  let spark = null, vsplat = null, isAR = false, fast = 0, goal = 2;
+  const eye = new THREE.Vector3(), fwd = new THREE.Vector3(), lastEye = new THREE.Vector3();
+  const q = new THREE.Quaternion(), lastQ = new THREE.Quaternion(), size = new THREE.Vector2();
+
+// ---- single-pass composite, drawn once per eye by three's XR ArrayCamera ----
+let rt;
+const u={tColor:{value:null},tDepth:{value:null},res:{value:new THREE.Vector2()},vp:{value:new THREE.Vector4()},
+ proj:{value:new THREE.Matrix4()},invProj:{value:new THREE.Matrix4()},reproj:{value:new THREE.Matrix4()},
+ focus:{value:2},mb:{value:0},dof:{value:0},ao:{value:0},bloom:{value:0}};
+const quadMat=new THREE.ShaderMaterial({uniforms:u,depthTest:false,depthWrite:false,
+vertexShader:`void main(){gl_Position=vec4(position.xy,0.,1.);}`,
+fragmentShader:`
+uniform sampler2D tColor,tDepth; uniform vec2 res; uniform vec4 vp;
+uniform mat4 proj,invProj,reproj; uniform float mb,dof,ao,bloom,focus;
+vec2 lo,hi;
+vec2 safe(vec2 p){return clamp(p,lo,hi);}
+vec3 viewPos(vec2 p){
+ float d=texture2D(tDepth,p).x;
+ vec4 v=invProj*vec4(vec3((p*res-vp.xy)/vp.zw,d)*2.-1.,1.);
+ return v.xyz/v.w;
+}
+float coc(float d){return clamp(abs(1./focus-1./d)*2.2*dof-.04,0.,1.);}
+void main(){
+ lo=(vp.xy+.5)/res; hi=(vp.xy+vp.zw-.5)/res;
+ vec2 uv=gl_FragCoord.xy/res;
+ vec3 P=viewPos(uv);
+ vec3 col=texture2D(tColor,uv).rgb;
+ float ang=fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.0671,.0058))))*6.2832;
+ if(dof>0.){
+  float d=-P.z, c=coc(d);
+  if(c>.02){
+   vec3 sum=col; float n=1.;
+   for(int i=0;i<12;i++){
+    float a=float(i)*2.39996+ang, r=sqrt((float(i)+.5)/12.);
+    vec2 q=safe(uv+vec2(cos(a),sin(a))*r*c*vp.w*.018/res);
+    float sd=-viewPos(q).z, wt=sd<d-.15?clamp(coc(sd)/c,0.,1.):1.;
+    sum+=texture2D(tColor,q).rgb*wt; n+=wt;
+   }
+   col=sum/n;
+  }
+ }
+ if(mb>0.){
+  vec2 ndc=(uv*res-vp.xy)/vp.zw*2.-1.;
+  vec4 q=reproj*vec4(ndc,texture2D(tDepth,uv).x*2.-1.,1.);
+  vec2 vel=(ndc-q.xy/q.w)*.5*vp.zw/res*mb;
+  vel*=min(1.,.03/max(length(vel),1e-5));
+  vec3 s=col;
+  for(int i=1;i<=6;i++) s+=texture2D(tColor,safe(uv-vel*float(i)/6.)).rgb;
+  col=s/7.;
+ }
+ if(ao>0.&&-P.z<15.){
+  vec2 px=vec2(1./res.x,0.), py=vec2(0.,1./res.y);
+  vec3 a1=viewPos(safe(uv+px))-P, b1=P-viewPos(safe(uv-px)), a2=viewPos(safe(uv+py))-P, b2=P-viewPos(safe(uv-py));
+  vec3 N=normalize(cross(abs(a1.z)<abs(b1.z)?a1:b1, abs(a2.z)<abs(b2.z)?a2:b2));
+  float turn=mod(gl_FragCoord.x+2.*gl_FragCoord.y,4.)*1.5708;
+  float rad=min(.25*proj[1][1]*.5*vp.w/-P.z,60.),occ=0.;
+  for(int i=0;i<8;i++){float a=turn+float(i)*2.4,r=rad*(float(i)+1.)/8.;
+   vec3 D=viewPos(safe(uv+vec2(cos(a),sin(a))*r/res))-P; float l=length(D);
+   occ+=max(dot(N,D/max(l,1e-4))-.25,0.)*(1.-smoothstep(.2,.5,l));}
+  col*=1.-clamp(occ/8.*2.*ao,0.,.85);
+ }
+ if(bloom>0.){
+  vec3 b=vec3(0.);
+  for(int m=2;m<=5;m++){
+   vec2 o=exp2(float(m))/res*.6;
+   for(int i=0;i<4;i++){vec2 d=vec2(i<2?-1.:1.,mod(float(i),2.)<1.?-1.:1.);
+    b+=max(textureLod(tColor,safe(uv+d*o),float(m)).rgb-1.2,0.);}
+  }
+  col+=b*.25*bloom;
+ }
+ gl_FragColor=vec4(col,1.);
+ #include <tonemapping_fragment>
+ #include <colorspace_fragment>
+}`});
+const quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),quadMat); quad.frustumCulled=false;
+const quadScene=new THREE.Scene(); quadScene.add(quad);
+const prev=new Map(), vpNow=new THREE.Matrix4(); let frame=0;
+quad.onBeforeRender=(r,s,cam)=>{
+ if(cam.viewport) u.vp.value.copy(cam.viewport); else u.vp.value.set(0,0,rt.width,rt.height);
+ u.proj.value.copy(cam.projectionMatrix); u.invProj.value.copy(cam.projectionMatrixInverse);
+ vpNow.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
+ let e=prev.get(cam); if(!e) prev.set(cam,e={m:new THREE.Matrix4(),f:-9});
+ if(frame-e.f>1) e.m.copy(vpNow); e.f=frame; const last=e.m;
+ u.reproj.value.copy(vpNow).invert().premultiply(last); // current NDC -> previous clip
+ last.copy(vpNow); quadMat.uniformsNeedUpdate=true;
+};
+function target(w,h){
+ if(rt&&rt.width===w&&rt.height===h) return;
+ if(rt){rt.dispose();rt.depthTexture.dispose();}
+ rt=new THREE.WebGLRenderTarget(w,h,{type:THREE.HalfFloatType,samples:0,
+  generateMipmaps:false,minFilter:THREE.LinearFilter,
+  depthTexture:new THREE.DepthTexture(w,h,THREE.UnsignedIntType)});
+ u.tColor.value=rt.texture; u.tDepth.value=rt.depthTexture; u.res.value.set(w,h);
+}
+
+
+  // splats skip the depth buffer by default; the effects need it
+  function depth(on) {
+    if (spark?.material) spark.material.depthWrite = on;
+    vsplat?.traverse((o) => { for (const m of [].concat(o.material || [])) m.depthWrite = on; });
+  }
+
+  return {
+    post,
+    settings: { depthBlur: true, motionBlur: true, shadows: true, exposure: 1 },
+    bind(importer) { this.importer = importer; },
+    enhanceObject(root) { root?.traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = true; }); return root; },
+    setHasSpzScene(has) { grid.visible = !has && !isAR; },
+    setARMode(on) { isAR = !!on; grid.visible = !on; },
+    setShadowsEnabled(v) { sun.castShadow = !!v; },
+    setDepthBlurEnabled(v) { post.dof.on = !!v; },
+    setMotionBlurEnabled(v) { post.mb.on = !!v; },
+    setExposure() {},
+    resize() {},
+    update(dt, headPos, headFwd, entities = []) {
+      spark = this.importer?.spark; vsplat = this.importer?.vsplatModel;
+      camera.getWorldPosition(eye); camera.getWorldQuaternion(q); camera.getWorldDirection(fwd);
+      const turn = q.angleTo(lastQ) / dt, walk = eye.distanceTo(lastEye) / dt;
+      lastQ.copy(q); lastEye.copy(eye);
+      const want = frame < 10 ? 0 : THREE.MathUtils.clamp(Math.max((turn - 0.9) / 1.5, (walk - 0.7) / 0.8), 0, 1);
+      fast += (want - fast) * Math.min(1, dt * 15);
+      goal = 2;
+      let best = 0.65;
+      for (const e of entities) {
+        const d = e.group.position.clone().sub(eye), len = d.length(), a = d.dot(fwd) / len;
+        if (a > best) { best = a; goal = THREE.MathUtils.clamp(len, 0.4, 8); }
+      }
+      u.focus.value = 1 / THREE.MathUtils.lerp(1 / u.focus.value, 1 / goal, Math.min(1, dt * 6));
+    },
+    render() {
+      frame++;
+      u.mb.value = post.mb.on && fast > 0.03 ? Math.min(1, post.mb.v * fast * 1.6) : 0;
+      u.dof.value = post.dof.on ? post.dof.v : 0;
+      u.ao.value = post.ao.on ? post.ao.v : 0;
+      const use = !isAR && (u.mb.value || u.dof.value || u.ao.value);
+      depth(!!use);
+      if (spark && 'encodeLinear' in spark) spark.encodeLinear = !!use;
+      if (!use) { renderer.render(scene, camera); return; }
+      const out = renderer.getRenderTarget();
+      if (out) target(out.width, out.height);
+      else { renderer.getDrawingBufferSize(size); target(size.x, size.y); }
+      renderer.setRenderTarget(rt); renderer.render(scene, camera);
+      renderer.setRenderTarget(out); renderer.render(quadScene, camera);
+    }
+  };
+}
 
 export function initRealism(APP, importer) {
   const { scene, camera, renderer } = APP;
+  APP.visuals.bind(importer);
   const fx = {
     look:    { n: 'Camera look (grain, vignette)', on: true,  v: 0.4 },
     light:   { n: 'Warm window light on splat',    on: true,  v: 0.5 },
     shadow:  { n: 'Contact shadows',               on: true,  v: 0.6 },
-    dof:     { n: 'Depth of field (splats)',       on: false, v: 0.3 },
+    ...APP.visuals.post,
     guard:   { n: 'Auto FPS guard',                on: false }
   };
 
@@ -86,20 +252,6 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
     splat.recolor.copy(tint);
   }
 
-  // ---- depth of field using Spark's own splat blur ----
-  let focus = 2;
-  function updateDof(dt) {
-    const spark = importer.spark;
-    if (!spark || !('apertureAngle' in spark)) return;
-    if (!fx.dof.on) { spark.apertureAngle = 0; return; }
-    const target = importer.getSelectedItem()?.object;
-    let want = 2;
-    if (target && target !== importer.activeSpz) want = camera.getWorldPosition(pos).distanceTo(target.getWorldPosition(fwd));
-    focus += (THREE.MathUtils.clamp(want, 0.4, 8) - focus) * Math.min(1, dt * 6);
-    spark.focalDistance = focus;
-    spark.apertureAngle = 2 * Math.atan(0.5 * fx.dof.v * 0.08 / focus);
-  }
-
   // ---- small settings panel ----
   const ui = document.createElement('details');
   ui.style.cssText = 'position:fixed;right:8px;bottom:8px;z-index:50;background:#111a2bee;color:#fff;padding:8px 10px;border-radius:8px;font:13px sans-serif';
@@ -122,16 +274,16 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
   document.body.append(ui);
 
   // ---- in-headset panel: point and pinch / pull trigger to toggle ----
-  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 384;
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 608;
   const g = cv.getContext('2d');
   const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
-  const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.36),
+  const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.57),
     new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, transparent: true }));
   panel.renderOrder = 10000; panel.visible = false;
   uiScene.add(panel);
   const list = Object.values(fx);
   function draw() {
-    g.fillStyle = '#111a2b'; g.fillRect(0, 0, 512, 384);
+    g.fillStyle = '#111a2b'; g.fillRect(0, 0, 512, 608);
     g.font = '24px sans-serif';
     list.forEach((f, i) => {
       const y = 8 + i * 75;
@@ -149,7 +301,7 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
       ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
       ray.ray.direction.set(0, 0, -1).transformDirection(c.matrixWorld);
       const hit = ray.intersectObject(panel)[0];
-      const f = hit && list[Math.floor(((1 - hit.uv.y) * 384 - 8) / 75)];
+      const f = hit && list[Math.floor(((1 - hit.uv.y) * 608 - 8) / 75)];
       if (f) { f.on = !f.on; f.box.checked = f.on; draw(); }
     });
   }
@@ -187,7 +339,7 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
     slow = frames / time < goal * 0.8 ? slow + 1 : 0;
     frames = 0; time = 0;
     if (!fx.guard.on || slow < 2) return;
-    const f = [fx.dof, fx.look, fx.shadow].find((e) => e.on);
+    const f = [fx.ao, fx.dof, fx.mb].find((e) => e.on);
     if (f) { f.on = false; f.box.checked = false; draw(); APP.ui.toast('Auto off: ' + f.n); }
     slow = 0;
   }
@@ -199,7 +351,6 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
     filmMat.uniforms.time.value = elapsed;
     updateShadows();
     updateLight(dt);
-    updateDof(dt);
     updatePanel();
   });
   return fx;
