@@ -8,7 +8,7 @@ export function initRealism(APP, importer) {
     light:   { n: 'Warm window light on splat',    on: true,  v: 0.5 },
     shadow:  { n: 'Contact shadows',               on: true,  v: 0.6 },
     dof:     { n: 'Depth of field (splats)',       on: false, v: 0.3 },
-    guard:   { n: 'Auto FPS guard',                on: true }
+    guard:   { n: 'Auto FPS guard',                on: false }
   };
 
   // ---- film grain + vignette: a screen-space layer, so it covers splats too ----
@@ -120,6 +120,49 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
   }
   document.body.append(ui);
 
+  // ---- in-headset panel: point and pinch / pull trigger to toggle ----
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 384;
+  const g = cv.getContext('2d');
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.36),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, transparent: true }));
+  panel.renderOrder = 10000; panel.visible = false;
+  scene.add(panel);
+  const list = Object.values(fx);
+  function draw() {
+    g.fillStyle = '#111a2b'; g.fillRect(0, 0, 512, 384);
+    g.font = '24px sans-serif';
+    list.forEach((f, i) => {
+      const y = 8 + i * 75;
+      g.fillStyle = f.on ? '#2a9d8f' : '#444'; g.fillRect(8, y, 496, 65);
+      g.fillStyle = '#fff'; g.fillText(`${f.n}: ${f.on ? 'ON' : 'OFF'}`, 20, y + 42);
+    });
+    tex.needsUpdate = true;
+  }
+  const ray = new THREE.Raycaster(), was = { left: false, right: false };
+  let placed = false;
+  function updatePanel() {
+    if (!renderer.xr.isPresenting) { panel.visible = false; placed = false; return; }
+    if (!placed && APP.headPos.lengthSq() > 0) {
+      const f = APP.headFwd.clone().setY(0).normalize();
+      // to the left of where you first look
+      panel.position.copy(APP.headPos).addScaledVector(f, 0.9).add(new THREE.Vector3(f.z, -0.2, -f.x).multiplyScalar(0.55));
+      panel.lookAt(APP.headPos);
+      panel.visible = placed = true;
+      draw();
+    }
+    for (const side of ['left', 'right']) {
+      const h = APP.hands[side], down = h.active && h.pinching;
+      if (down && !was[side] && panel.visible) {
+        ray.set(h.rayOrigin, h.rayDir);
+        const hit = ray.intersectObject(panel)[0];
+        const f = hit && list[Math.floor(((1 - hit.uv.y) * 384 - 8) / 75)];
+        if (f) { f.on = !f.on; f.box.checked = f.on; draw(); }
+      }
+      was[side] = down;
+    }
+  }
+
   // ---- FPS guard: drop one effect after two slow 2 s windows ----
   let frames = 0, time = 0, slow = 0;
   function guard(dt) {
@@ -130,7 +173,7 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
     frames = 0; time = 0;
     if (!fx.guard.on || slow < 2) return;
     const f = [fx.dof, fx.look, fx.shadow].find((e) => e.on);
-    if (f) { f.on = false; f.box.checked = false; APP.ui.toast('Auto off: ' + f.n); }
+    if (f) { f.on = false; f.box.checked = false; draw(); APP.ui.toast('Auto off: ' + f.n); }
     slow = 0;
   }
 
@@ -142,6 +185,7 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
     updateShadows();
     updateLight(dt);
     updateDof(dt);
+    updatePanel();
   });
   return fx;
 }
