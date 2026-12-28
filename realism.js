@@ -1,9 +1,11 @@
 // Splat-safe realism: reflections and light taken from the SPZ, contact shadows, chrome sphere, camera look.
 import * as THREE from 'three';
+import { createSplatLight } from './splatlight.js';
 
 export function initRealism(APP, importer) {
   const { scene, renderer } = APP;
   let enabled = true, captured = null, pendingKey = '', stableFor = 0, busy = false;
+  const relight = createSplatLight();
   const originalEnv = scene.environment;
 
   // Camera look: vignette + grain drawn over everything, per eye in XR
@@ -87,8 +89,27 @@ export function initRealism(APP, importer) {
 
   APP.onUpdate((dt, elapsed) => {
     film.material.uniforms.time.value = performance.now() * 0.001;
+    film.visible = enabled && !renderer.xr.isPresenting; // flat screen only
     updateBlobs();
     const splat = importer.activeSpz;
+    const u = relight.u;
+    const casters = [...blobs.keys()].filter(o => o && o.visible).slice(0, 4);
+    for (let i = 0; i < 4; i++) {
+      const o = casters[i], v = u['o' + i].value;
+      if (!o) { v.set(0, 0, 0, 0); continue; }
+      if (o === importer.vsplatGroup) { o.getWorldPosition(mid); v.set(mid.x, mid.y + 0.8, mid.z, 0.4); continue; }
+      box.setFromObject(o);
+      if (box.isEmpty()) { v.set(0, 0, 0, 0); continue; }
+      box.getCenter(mid); box.getSize(size);
+      v.set(mid.x, mid.y, mid.z, Math.max(size.x, size.y, size.z) * 0.5);
+    }
+    u.eye.value.copy(APP.headPos);
+    const hand = APP.hands.right;
+    if (enabled && renderer.xr.isPresenting && hand.active) u.lamp.value.set(hand.pos.x, hand.pos.y, hand.pos.z, 1);
+    else u.lamp.value.set(0, 0, 0, 0);
+    if (!enabled) { u.k.value.set(0, 0, 0); for (let i = 0; i < 4; i++) u['o' + i].value.w = 0; }
+    else u.k.value.set(...sliders.map(el => Number(el.value)));
+    relight.update(splat, dt);
     if (!splat) { captured = null; pendingKey = ''; mirror.visible = false; scene.environment = originalEnv; return; }
     const key = splat.uuid + splat.matrixWorld.elements.map(n => n.toFixed(2)).join();
     if (key !== pendingKey) { pendingKey = key; stableFor = 0; return; }
@@ -104,9 +125,16 @@ export function initRealism(APP, importer) {
   label.innerHTML = '<input type="checkbox" checked> Splat Realism (reflections, contact shadows, camera look)';
   label.firstChild.onchange = (e) => {
     enabled = e.target.checked;
-    film.visible = enabled;
     mirror.visible = enabled && !!captured;
     scene.environment = enabled && captured ? captured : originalEnv;
   };
   document.getElementById('exposureSlider').closest('.rangeRow').after(label);
+  let previous = label;
+  const sliders = [['Splat light', 0.6], ['Splat shadow', 0.7], ['Splat gloss', 0.35]].map(([name, value]) => {
+    const row = document.createElement('div');
+    row.className = 'rangeRow';
+    row.innerHTML = `<span>${name}</span><input type="range" min="0" max="1" step="0.05" value="${value}">`;
+    previous.after(row); previous = row;
+    return row.querySelector('input');
+  });
 }
