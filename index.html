@@ -691,12 +691,13 @@
       } else spawnTestSphere(null);
     };
 
+    initRealism(APP, importer);
+
     // =========================================================================
     // 7. MAIN LOOP
     // =========================================================================
     let prevTime = performance.now(), elapsed = 0;
 
-    initRealism(APP, importer);
     renderer.setAnimationLoop((now, xrFrame) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
       prevTime = now;
