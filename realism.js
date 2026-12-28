@@ -73,7 +73,7 @@ c+=vec3(1.,.6,.25)*(pow(a,12.)*.7+smoothstep(.9992,.9996,a)*3.);gl_FragColor=vec
 let rt;
 const u={tColor:{value:null},tDepth:{value:null},res:{value:new THREE.Vector2()},vp:{value:new THREE.Vector4()},
  proj:{value:new THREE.Matrix4()},invProj:{value:new THREE.Matrix4()},reproj:{value:new THREE.Matrix4()},
- focus:{value:2.5},camW:{value:new THREE.Matrix4()},fog:{value:0},rays:{value:0},mb:{value:0},dof:{value:0},ao:{value:0},bloom:{value:0}};
+ focus:{value:2.5},camW:{value:new THREE.Matrix4()},fog:{value:0},rays:{value:0},skyDof:{value:1},mb:{value:0},dof:{value:0},ao:{value:0},bloom:{value:0}};
 const quadMat=new THREE.ShaderMaterial({uniforms:u,depthTest:false,depthWrite:false,
 vertexShader:`void main(){gl_Position=vec4(position.xy,0.,1.);}`,
 fragmentShader:`
@@ -86,26 +86,26 @@ vec3 viewPos(vec2 p){
  vec4 v=invProj*vec4(vec3((p*res-vp.xy)/vp.zw,d)*2.-1.,1.);
  return v.xyz/v.w;
 }
-float coc(float d){return clamp(max(1.-smoothstep(focus*.2,focus*.6,d),smoothstep(focus*2.2,focus*6.,d))*dof*1.6,0.,1.);}
+float coc(float d){return clamp(max(1.-smoothstep(.25,.6,d),smoothstep(8.,20.,d))*dof*1.6,0.,1.);}
 const vec3 SUN=normalize(vec3(-.55,.22,-.8));
-uniform mat4 camW; uniform float fog,rays;
+uniform mat4 camW; uniform float fog,rays,skyDof;
 void main(){
  lo=(vp.xy+.5)/res; hi=(vp.xy+vp.zw-.5)/res;
  vec2 uv=gl_FragCoord.xy/res;
  vec3 P=viewPos(uv);
- vec3 col=texture2D(tColor,uv).rgb;
+ vec4 base=texture2D(tColor,uv); vec3 col=base.rgb; float alpha=base.a;
  float ang=fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.0671,.0058))))*6.2832;
  if(dof>0.){
-  float d=-P.z, c=coc(d);
+  float d=-P.z, c=coc(d)*max(skyDof,step(texture2D(tDepth,uv).x,.99999));
   if(c>.02){
-   vec3 sum=col; float n=1.;
+   vec3 sum=col; float n=1., sa=alpha;
    for(int i=0;i<8;i++){
     float a=float(i)*2.39996+ang, r=sqrt((float(i)+.5)/8.);
     vec2 q=safe(uv+vec2(cos(a),sin(a))*r*c*vp.w*.018/res);
     float sd=-viewPos(q).z, wt=sd<d-.15?clamp(coc(sd)/c,0.,1.):1.;
-    sum+=texture2D(tColor,q).rgb*wt; n+=wt;
+    vec4 t=texture2D(tColor,q); sum+=t.rgb*wt; sa+=t.a*wt; n+=wt;
    }
-   col=sum/n;
+   col=sum/n; alpha=sa/n;
   }
  }
  if(mb>0.){
@@ -156,7 +156,7 @@ void main(){
   }
   col+=b*.25*bloom;
  }
- gl_FragColor=vec4(col,1.);
+ gl_FragColor=vec4(col,alpha);
  #include <tonemapping_fragment>
  #include <colorspace_fragment>
 }`});
@@ -212,12 +212,13 @@ function target(w,h){
     render() {
       frame++;
       renderer.shadowMap.needsUpdate = frame % 3 === 0;
-      u.fog.value = post.fog.on ? post.fog.v : 0;
-      u.rays.value = post.ray.on ? post.ray.v : 0;
+      u.fog.value = post.fog.on && !isAR ? post.fog.v : 0;
+      u.rays.value = post.ray.on && !isAR ? post.ray.v : 0;
       u.mb.value = post.mb.on && fast > 0.03 ? Math.min(1, post.mb.v * fast * 1.6) : 0;
       u.dof.value = post.dof.on ? post.dof.v : 0;
       u.ao.value = post.ao.on ? post.ao.v : 0;
-      const use = !isAR && (u.mb.value || u.dof.value || u.ao.value || u.fog.value || u.rays.value);
+      u.skyDof.value = !this.has && !isAR ? 1 : 0;
+      const use = (u.mb.value || u.dof.value || u.ao.value || u.fog.value || u.rays.value);
       depth(!!use);
       if (spark && 'encodeLinear' in spark) spark.encodeLinear = !!use;
       if (!use) { renderer.render(scene, camera); return; }

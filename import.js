@@ -474,7 +474,7 @@ export class ImportManager {
     try {
       this.spark = new SparkRenderer({
         renderer: this.renderer,
-        preUpdate: true, sortRadial: true, focalAdjustment: 1, preBlurAmount: 0, blurAmount: 0,
+        preUpdate: true, sortRadial: true, focalAdjustment: 1, preBlurAmount: 0, blurAmount: 0, depthWrite: true,
         ...this.sparkConfig
       });
       this.spark.renderOrder = -10;
