@@ -202,6 +202,7 @@
     import { ImportManager, LITE_PRESETS } from './import.js';
     import { initHands } from './hands.js';
     import { initToolbar } from './toolbar.js';
+    import { initRealism } from './realism.js';
 
     const canvas = document.getElementById('view');
     const panel = document.getElementById('panel');
@@ -695,6 +696,7 @@
     // =========================================================================
     let prevTime = performance.now(), elapsed = 0;
 
+    initRealism(APP, importer);
     renderer.setAnimationLoop((now, xrFrame) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
       prevTime = now;
