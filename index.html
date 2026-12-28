@@ -1,409 +1,725 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Quest XR effects</title>
-<style>body{margin:0;background:#000;overflow:hidden}</style>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.186.0/examples/jsm/","@sparkjsdev/spark":"https://sparkjs.dev/releases/spark/2.4.0/spark.module.js"}}</script>
-</head><body>
-<div style="position:fixed;top:10px;left:10px;z-index:5;color:#fff;font:13px sans-serif;background:#111a2bd0;padding:8px;border-radius:8px">
- <input id="splatFile" type="file" accept=".spz,.ply,.splat"> <button id="flipBtn">Flip</button>
- <button id="upBtn">Up</button> <button id="downBtn">Down</button> <span id="msg">Load your splat, then Enter VR</span>
-</div>
-<script type="module">
-import * as THREE from 'three';
-import {SparkRenderer,SplatMesh} from '@sparkjsdev/spark';
-import {createSplatLight} from './splatlight.js';
-import {VRButton} from 'three/addons/webxr/VRButton.js';
-import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
-const V=THREE.Vector3;
-const renderer=new THREE.WebGLRenderer({antialias:false,powerPreference:'high-performance'});
-renderer.setSize(innerWidth,innerHeight);
-renderer.xr.enabled=true;
-renderer.toneMapping=THREE.ACESFilmicToneMapping;
-renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate=false;
-renderer.xr.setFramebufferScaleFactor(0.85);
-renderer.xr.setFoveation(1);
-document.body.append(renderer.domElement,VRButton.createButton(renderer));
-const scene=new THREE.Scene(); scene.background=new THREE.Color(0x101827);
-const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,0.05,50);
-camera.position.set(0,1.6,0);
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <title>WebXR SPZ + VSplat + Realism Sandbox</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #0b1118; color: #eef4fa; font: 13px system-ui, -apple-system, sans-serif;
+    }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 
-// ---- sunset scene, matched to the reference picture ----
-camera.position.set(0,.7,0);
-// real 3D room (not a 360 photo), with the window light painted on the wall
-scene.background=new THREE.Color(0x6d645c);
-const paint=(w,h,fn)=>{const c=document.createElement('canvas');c.width=w;c.height=h;fn(c.getContext('2d'));const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t};
-const wallTex=paint(1024,512,x=>{
- const gr=x.createLinearGradient(0,0,1024,200);gr.addColorStop(0,'#d9cbb8');gr.addColorStop(1,'#8f8780');x.fillStyle=gr;x.fillRect(0,0,1024,512);
- for(let i=0;i<9000;i++){x.fillStyle=i%2?'#ffffff08':'#00000008';x.fillRect(Math.random()*1024,Math.random()*512,3,3);}
- x.filter='blur(5px)';x.fillStyle='#fff0d4';
- for(let i=0;i<2;i++)for(let j=0;j<3;j++)x.fillRect(320+i*52+j*3,90+j*78,42,68);
-});
-const panelOf=(w,h,m,px,py,pz)=>{const o=new THREE.Mesh(new THREE.PlaneGeometry(w,h),m);o.position.set(px,py,pz);scene.add(o);return o};
-panelOf(14,7,new THREE.MeshBasicMaterial({map:wallTex}),0,1.6,-7);
-panelOf(10,7,new THREE.MeshBasicMaterial({color:0x4a413a}),-4.5,1.6,-3).rotation.y=Math.PI/2;
-panelOf(1.4,2.2,new THREE.MeshBasicMaterial({color:new THREE.Color(3,2.6,2)}),4.5,1.6,-1).rotation.y=-Math.PI/2;
-panelOf(14,10,new THREE.MeshBasicMaterial({color:0x3a302a}),0,-.75,-3).rotation.x=-Math.PI/2;
-const sofa=new THREE.MeshBasicMaterial({color:0x5a4a3e}), sofaTop=new THREE.MeshBasicMaterial({color:0x776353});
-[[6,.55,.9,0,-.45,-6,sofa],[6,.35,.25,0,0,-6.4,sofaTop],[2.8,.14,.8,-1.5,-.12,-5.9,sofaTop],[2.8,.14,.8,1.5,-.12,-5.9,sofaTop]].forEach(([w,h,d,px,py,pz,m])=>{
- const o=new THREE.Mesh(new RoundedBoxGeometry(w,h,d,3,.07),m);o.position.set(px,py,pz);scene.add(o);});
-scene.environment=new THREE.PMREMGenerator(renderer).fromScene(scene,.03).texture;
-const room=scene.children.slice();
-const sun=new THREE.DirectionalLight(0xffdcb0,2.2); sun.position.set(-3,2.2,-1); sun.castShadow=true; sun.shadow.mapSize.set(1024,1024);
-Object.assign(sun.shadow.camera,{left:-4,right:4,top:4,bottom:-4,far:20}); sun.shadow.radius=5; sun.shadow.bias=-.0003; sun.shadow.normalBias=.02; scene.add(sun);
-scene.add(new THREE.HemisphereLight(0xfff1e0,0x3a2a20,.5));
-scene.fog=new THREE.FogExp2(0x8a7d70,.025); renderer.shadowMap.needsUpdate=true;
-const add=(g,m,x,y,z)=>{const o=new THREE.Mesh(g,m);o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;scene.add(o);return o};
-const mat=c=>new THREE.MeshStandardMaterial({color:c,roughness:.35});
-function surface(rgb,rows,cols,rep){
- const N=512, cn=()=>{const c=document.createElement('canvas');c.width=c.height=N;return c};
- const h=cn(), hg=h.getContext('2d'); hg.fillStyle='#808080'; hg.fillRect(0,0,N,N);
- for(const [res,al] of [[8,.5],[32,.35],[128,.25]]){ // smooth noise octaves
-  const c=document.createElement('canvas');c.width=c.height=res;const x=c.getContext('2d');
-  for(let i=0;i<res;i++)for(let j=0;j<res;j++){const v=Math.random()*255|0;x.fillStyle=`rgb(${v},${v},${v})`;x.fillRect(i,j,1,1);}
-  hg.globalAlpha=al; hg.drawImage(c,0,0,N,N);
- }
- hg.globalAlpha=1; hg.fillStyle='#303030';
- for(let y=0;y<rows;y++){hg.fillRect(0,y*N/rows,N,5);for(let x=0;x<cols;x++)hg.fillRect((x+(y%2)*.5)*N/cols,y*N/rows,5,N/rows);}
- const src=hg.getImageData(0,0,N,N).data, at=(x,y)=>src[(((y+N)%N)*N+(x+N)%N)*4]/255;
- const make=(fn,srgb)=>{const c=cn(),x=c.getContext('2d'),d=x.createImageData(N,N);
-  for(let j=0;j<N;j++)for(let i=0;i<N;i++)d.data.set([...fn(i,j),255],(j*N+i)*4);
-  x.putImageData(d,0,0); const t=new THREE.CanvasTexture(c); t.wrapS=t.wrapT=THREE.RepeatWrapping; t.repeat.set(...rep); t.anisotropy=8;
-  if(srgb) t.colorSpace=THREE.SRGBColorSpace; return t};
- return new THREE.MeshStandardMaterial({envMapIntensity:.35,
-  map:make((i,j)=>rgb.map(c=>c*(.8+at(i,j)*.4)),true),
-  normalMap:make((i,j)=>{const v=new V((at(i-1,j)-at(i+1,j))*3,(at(i,j+1)-at(i,j-1))*3,1).normalize();return [v.x*127+128,v.y*127+128,v.z*127+128]}),
-  roughnessMap:make((i,j)=>{const v=150+at(i,j)*105;return [v,v,v]})});
-}
+    #hudBar {
+      position: fixed; z-index: 10; top: 12px; left: 12px; right: 12px;
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; pointer-events: none;
+    }
+    #hudBar > * { pointer-events: auto; }
+    .pillBtn {
+      padding: 8px 13px; border: 1px solid rgba(255,255,255,0.28); border-radius: 999px;
+      background: rgba(15, 29, 46, 0.88); color: #fff; cursor: pointer; font-weight: 600;
+      backdrop-filter: blur(8px); font-size: 12px;
+    }
+    .pillBtn:hover { background: rgba(30, 56, 86, 0.94); }
+    .pillBtn.ar { border-color: #38bdf8; }
+    #statusBadge {
+      padding: 6px 12px; border-radius: 999px; background: rgba(9, 17, 26, 0.84);
+      border: 1px solid rgba(255,255,255,0.16); font-size: 12px; color: #7ce3c4;
+      max-width: 46vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
 
-// wet floor: flipped copies of the objects under a see-through stone layer
-function cheap(o){ // reflection copy: simple lighting, no shadows
- const c=o.clone(), m=o.material;
- if(m.isMeshStandardMaterial) c.material=new THREE.MeshLambertMaterial({color:m.color,map:m.map,side:m.side,emissive:m.emissive,emissiveIntensity:m.emissiveIntensity});
- c.castShadow=c.receiveShadow=false; return c;
-}
-const under=new THREE.Group(); under.scale.y=-1; scene.add(under);
-const floorMat=surface([82,66,54],0,0,[2,3]); floorMat.normalScale.set(.08,.08); Object.assign(floorMat,{transparent:true,opacity:.75,roughness:.16,envMapIntensity:1});
-const floor=add(new THREE.PlaneGeometry(3.8,4.6),floorMat,0,.002,-2.4); floor.rotation.x=-Math.PI/2; floor.castShadow=false;
-[[[150,38,32],.28,-.34,-1.5,.35],[[38,105,85],.24,.24,-2.15,-.25],[[185,142,45],.34,.56,-1.15,.5]].forEach(([c,w,x,z,a])=>{
- const m=surface(c,0,0,[1,1]); m.normalScale.set(.4,.4);
- add(new RoundedBoxGeometry(w,w,w,3,.012),m,x,w/2,z).rotation.y=a;
-});
-const concrete=surface([120,110,98],0,0,[1,3]);
-add(new THREE.BoxGeometry(.5,2.8,.5),concrete,-1.35,1.4,-2.9).rotation.y=.25;
-add(new THREE.BoxGeometry(.4,2.2,.4),concrete,-.55,1.1,-3.8).rotation.y=.2;
-const profile=[[.85,0],[.55,.35],[.28,.9],[.13,1.45],[.25,1.9],[.45,2.5],[.55,3]].map(q=>new THREE.Vector2(...q));
-const vase=add(new THREE.LatheGeometry(profile,64),new THREE.MeshStandardMaterial({color:0xe8ddd0,roughness:.55,side:THREE.DoubleSide}),1.3,0,-3.8); vase.scale.setScalar(.6);
-add(new THREE.CapsuleGeometry(.2,.75,12,32),mat(0xe0285a),.62,.3,-3.1).rotation.z=-1.25;
-add(new THREE.CapsuleGeometry(.15,.65,12,32),mat(0x2fa6b4),1.02,.64,-3.3).rotation.z=1.25;
+    #panel {
+      position: fixed; z-index: 11; top: 56px; left: 12px;
+      width: min(370px, calc(100vw - 24px)); max-height: calc(100vh - 72px);
+      overflow: auto; padding: 13px; border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 12px; background: rgba(12, 20, 30, 0.94); backdrop-filter: blur(12px);
+    }
+    #panel.hidden { display: none; }
+    h3 { margin: 0 0 8px; font-size: 12px; color: #38bdf8; letter-spacing: 0.03em; text-transform: uppercase; }
+    label { display: block; margin: 7px 0 3px; color: #9db0c4; font-size: 11px; }
+    input[type=file], select {
+      width: 100%; padding: 6px 7px; border-radius: 7px;
+      border: 1px solid rgba(255,255,255,0.2); background: #070d14; color: #fff; font-size: 12px;
+    }
+    input[type=range] { width: 100%; accent-color: #38bdf8; }
+    button {
+      padding: 7px 9px; border: 1px solid rgba(255,255,255,0.22); border-radius: 7px;
+      background: #1a2d42; color: #fff; cursor: pointer; font-size: 12px;
+    }
+    button:hover { background: #26415e; }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+    .row button { flex: 1; }
+    .rangeRow {
+      display: grid; grid-template-columns: 88px 1fr 48px;
+      gap: 6px; align-items: center; font-size: 11px; color: #b4c4d4; margin-top: 5px;
+    }
+    .checkRow {
+      display: flex; align-items: center; gap: 7px; margin-top: 7px;
+      color: #cbd5e1; font-size: 12px; cursor: pointer;
+    }
+    .checkRow input { width: auto; margin: 0; }
+    hr { border: 0; border-top: 1px solid rgba(255,255,255,0.12); margin: 12px 0; }
 
-const blobTex=paint(128,128,x=>{const gr=x.createRadialGradient(64,64,8,64,64,64);gr.addColorStop(0,'#000c');gr.addColorStop(1,'#0000');x.fillStyle=gr;x.fillRect(0,0,128,128);});
-[[-.34,-1.5,.46,.46],[.24,-2.15,.4,.4],[.56,-1.15,.56,.56],[.62,-3.1,1.2,.55],[-1.35,-2.9,.9,.9],[-.55,-3.8,.7,.7],[1.3,-3.8,1.2,1.2],[-.02,-2,.7,.7]].forEach(([x,z,w,d])=>{
- const o=new THREE.Mesh(new THREE.PlaneGeometry(w,d),new THREE.MeshBasicMaterial({map:blobTex,transparent:true,depthWrite:false,opacity:.6}));
- o.rotation.x=-Math.PI/2; o.position.set(x,.004,z); o.userData.blob=true; scene.add(o);
-});
-const scratches=paint(1024,1024,x=>{x.fillStyle='#c8c8c8';x.fillRect(0,0,1024,1024);x.strokeStyle='#ffffff55';
- for(let i=0;i<700;i++){const a=Math.random()*.5,px=Math.random()*1024,py=Math.random()*1024,l=20+Math.random()*90;x.beginPath();x.moveTo(px,py);x.lineTo(px+Math.cos(a)*l,py+Math.sin(a)*l);x.stroke();}});
-scratches.colorSpace=THREE.NoColorSpace; floorMat.roughnessMap=scratches; floorMat.roughness=.22;
+    #toast {
+      position: fixed; z-index: 20; left: 50%; bottom: 18px; transform: translateX(-50%);
+      padding: 8px 14px; border-radius: 999px; background: rgba(15, 29, 46, 0.94);
+      border: 1px solid rgba(56, 189, 248, 0.45); color: #e2e8f0; font-size: 12px;
+      pointer-events: none; opacity: 0; transition: opacity 0.2s ease;
+    }
+    #toast.show { opacity: 1; }
+    #fatal {
+      position: fixed; z-index: 30; left: 10px; right: 10px; bottom: 10px;
+      max-height: 28vh; overflow: auto; padding: 10px; border-radius: 9px;
+      border: 1px solid #f87171; background: rgba(38, 12, 18, 0.94); color: #fecaca;
+      font: 11px/1.4 monospace; white-space: pre-wrap; display: none;
+    }
+  </style>
 
-// ---- real-time cube-map reflections ----
-const cubeRT=new THREE.WebGLCubeRenderTarget(512,{type:THREE.HalfFloatType});
-const cube=new THREE.CubeCamera(.05,50,cubeRT);
-const mirrorMat=new THREE.ShaderMaterial({transparent:true,uniforms:{env:{value:cubeRT.texture},k:{value:1},o0:{value:new V()},o1:{value:new V()},ba:{value:new V()},bb:{value:new V()}},
-vertexShader:`varying vec3 n,w;void main(){vec4 p=modelMatrix*vec4(position,1.);w=p.xyz;n=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*p;}`,
-fragmentShader:`uniform samplerCube env;uniform float k;uniform vec3 o0,o1,ba,bb;varying vec3 n,w;
-float orb(vec3 c,vec3 R){vec3 p=c-w;float t=dot(p,R);return t>0.?1.-smoothstep(.075,.095,length(p-R*t)):0.;}
-void main(){vec3 N=normalize(n),V=normalize(cameraPosition-w),R=reflect(-V,N);
- float rim=1.-abs(dot(N,V)), F=.06+.94*pow(rim,3.);
- vec3 c=textureCube(env,vec3(-R.x,R.yz)).rgb*(1.+.25*pow(rim,4.)*cos(rim*18.+vec3(0,2,4)));
- vec3 e=bb-ba,p=ba-w; float B=dot(R,e), h=clamp((B*dot(R,p)-dot(e,p))/(dot(e,e)-B*B),0.,1.);
- vec3 m=p+e*h; float t=dot(m,R), bar=t>0.?1.-smoothstep(.03,.05,length(m-R*t)):0.;
- c=mix(c,vec3(.75,.65,.52),bar); c=mix(c,vec3(5.,1.6,.3),orb(o0,R)); c=mix(c,vec3(.4,2.6,4.),orb(o1,R));
- F=max(F,max(bar,max(orb(o0,R),orb(o1,R)))*.8);
- c+=vec3(4.)*pow(max(dot(R,normalize(vec3(-.7,.5,-.2))),0.),300.);
- gl_FragColor=vec4(c,clamp(F*k+.04,0.,1.));
- #include <tonemapping_fragment>
- #include <colorspace_fragment>
-}`});
-const mirror=add(new THREE.SphereGeometry(.32,64,48),mirrorMat,-.02,.78,-2);
-cube.position.copy(mirror.position);
-scene.children.filter(o=>o.isMesh&&o!==floor&&!room.includes(o)&&!o.userData.blob).forEach(o=>under.add(cheap(o)));
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.0/examples/jsm/",
+        "@sparkjsdev/spark": "https://sparkjs.dev/releases/spark/2.4.0/spark.module.js",
+        "@viggle/splat-engine-three": "https://esm.sh/@viggle/splat-engine-three@0.12.0?external=three"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <div id="toast"></div>
+  <div id="fatal"></div>
 
-// ---- settings ----
-const fx=[
- {n:'Motion blur',on:true,v:.6},{n:'Depth of field',on:true,v:.5},{n:'SSAO',on:false,v:.3},
- {n:'Bloom',on:true,v:.6},{n:'Reflections',on:true,v:.8},{n:'Auto FPS guard',on:false},{n:'Camera look',on:true,v:.4}];
-const [MB,DOF,AO,BLOOM,REF,AUTO]=fx;
+  <div id="hudBar">
+    <button id="panelToggleBtn" class="pillBtn" type="button">☰ Tools</button>
+    <button id="enterVRBtn" class="pillBtn" type="button">Enter VR</button>
+    <button id="enterARBtn" class="pillBtn ar" type="button">Enter AR</button>
+    <button id="vrToolbarBtn" class="pillBtn" type="button">VR Toolbar</button>
+    <button id="spawnSphereBtn" class="pillBtn" type="button">+ Test Sphere</button>
+    <span id="statusBadge">Ready</span>
+  </div>
 
-// ---- fast movers; their blur is a trail of faded copies over a virtual shutter ----
-const movers=[];
-function mover(geo,color,place){
- const solid=add(geo,mat(color),0,0,0), ghosts=[];
- for(let k=1;k<=6;k++){
-  const g=add(geo,new THREE.MeshLambertMaterial({color,transparent:true,opacity:.45*(1-k/7),depthWrite:false}),0,0,0);
-  g.castShadow=false; ghosts.push(g);
- }
- solid.castShadow=false; const copy=cheap(solid); under.add(copy);
- movers.push({solid,ghosts,place,copy});
-}
-const orbGeo=new THREE.SphereGeometry(.09,24,16);
-mover(orbGeo,0xff8a30,(o,t)=>o.position.set(Math.cos(t*3)*.95,.9+Math.sin(t*6)*.15,-2+Math.sin(t*3)*.7));
-mover(orbGeo,0x40d8ff,(o,t)=>o.position.set(-Math.cos(t*3)*.95,.55,-2-Math.sin(t*3)*.7));
-mover(new THREE.BoxGeometry(.9,.07,.05),0xf2e6d8,(o,t)=>{o.position.set(.35,1.75,-2.8);o.rotation.z=t*7;});
-for(const [i,c,p] of [[0,0xff6a10,5],[1,0x20bfff,4]]) for(const o of [movers[i].solid,movers[i].copy]){o.material.emissive.set(c);o.material.emissiveIntensity=p;}
-const haloTex=paint(128,128,x=>{const gr=x.createRadialGradient(64,64,0,64,64,64);gr.addColorStop(0,'#ffffffaa');gr.addColorStop(.3,'#ffffff44');gr.addColorStop(1,'#ffffff00');x.fillStyle=gr;x.fillRect(0,0,128,128);});
-const halos=[0xff9a40,0x60d0ff].map((c,i)=>{const h=new THREE.Sprite(new THREE.SpriteMaterial({map:haloTex,color:c,blending:THREE.AdditiveBlending,depthWrite:false}));h.scale.setScalar(.6);movers[i].solid.add(h);return h});
-const lamp=new THREE.PointLight(0xff8a30,1.2,4); movers[0].solid.add(lamp);
-function move(t){
- for(const m of movers){
-  m.place(m.solid,t); m.copy.position.copy(m.solid.position); m.copy.rotation.copy(m.solid.rotation);
-  m.ghosts.forEach((g,k)=>{g.visible=MB.on&&MB.v>0;m.place(g,t-(k+1)*MB.v*.03);});
- }
-}
+  <section id="panel" class="hidden">
+    <h3>1. Realism &amp; Visual Effects</h3>
+    <label class="checkRow"><input id="shadowsChk" type="checkbox" checked> Dynamic Sun &amp; Soft Shadows</label>
+    <label class="checkRow"><input id="depthBlurChk" type="checkbox" checked> Depth Blur / Auto-Focus (Desktop)</label>
+    <label class="checkRow"><input id="motionBlurChk" type="checkbox" checked> Motion Blur (Desktop)</label>
+    <div class="rangeRow"><span>Exposure</span><input id="exposureSlider" type="range" min="0.5" max="2.2" step="0.05" value="1.12"><span id="exposureVal">1.12</span></div>
 
-// ---- single-pass composite, drawn once per eye by three's XR ArrayCamera ----
-let rt;
-const u={tColor:{value:null},tDepth:{value:null},res:{value:new THREE.Vector2()},vp:{value:new THREE.Vector4()},
- proj:{value:new THREE.Matrix4()},invProj:{value:new THREE.Matrix4()},reproj:{value:new THREE.Matrix4()},
- focus:{value:2},mb:{value:0},dof:{value:0},ao:{value:0},bloom:{value:0}};
-const quadMat=new THREE.ShaderMaterial({uniforms:u,depthTest:false,depthWrite:false,
-vertexShader:`void main(){gl_Position=vec4(position.xy,0.,1.);}`,
-fragmentShader:`
-uniform sampler2D tColor,tDepth; uniform vec2 res; uniform vec4 vp;
-uniform mat4 proj,invProj,reproj; uniform float mb,dof,ao,bloom,focus;
-vec2 lo,hi;
-vec2 safe(vec2 p){return clamp(p,lo,hi);}
-vec3 viewPos(vec2 p){
- float d=texture2D(tDepth,p).x;
- vec4 v=invProj*vec4(vec3((p*res-vp.xy)/vp.zw,d)*2.-1.,1.);
- return v.xyz/v.w;
-}
-float coc(float d){return clamp(abs(1./focus-1./d)*2.2*dof-.04,0.,1.);}
-void main(){
- lo=(vp.xy+.5)/res; hi=(vp.xy+vp.zw-.5)/res;
- vec2 uv=gl_FragCoord.xy/res;
- vec3 P=viewPos(uv);
- vec3 col=texture2D(tColor,uv).rgb;
- float ang=fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.0671,.0058))))*6.2832;
- if(dof>0.){
-  float d=-P.z, c=coc(d);
-  if(c>.02){
-   vec3 sum=col; float n=1.;
-   for(int i=0;i<12;i++){
-    float a=float(i)*2.39996+ang, r=sqrt((float(i)+.5)/12.);
-    vec2 q=safe(uv+vec2(cos(a),sin(a))*r*c*vp.w*.018/res);
-    float sd=-viewPos(q).z, wt=sd<d-.15?clamp(coc(sd)/c,0.,1.):1.;
-    sum+=texture2D(tColor,q).rgb*wt; n+=wt;
-   }
-   col=sum/n;
-  }
- }
- if(mb>0.){
-  vec2 ndc=(uv*res-vp.xy)/vp.zw*2.-1.;
-  vec4 q=reproj*vec4(ndc,texture2D(tDepth,uv).x*2.-1.,1.);
-  vec2 vel=(ndc-q.xy/q.w)*.5*vp.zw/res*mb;
-  vel*=min(1.,.03/max(length(vel),1e-5));
-  vec3 s=col;
-  for(int i=1;i<=6;i++) s+=texture2D(tColor,safe(uv-vel*float(i)/6.)).rgb;
-  col=s/7.;
- }
- if(ao>0.&&-P.z<15.){
-  vec2 px=vec2(1./res.x,0.), py=vec2(0.,1./res.y);
-  vec3 a1=viewPos(safe(uv+px))-P, b1=P-viewPos(safe(uv-px)), a2=viewPos(safe(uv+py))-P, b2=P-viewPos(safe(uv-py));
-  vec3 N=normalize(cross(abs(a1.z)<abs(b1.z)?a1:b1, abs(a2.z)<abs(b2.z)?a2:b2));
-  float turn=mod(gl_FragCoord.x+2.*gl_FragCoord.y,4.)*1.5708;
-  float rad=min(.25*proj[1][1]*.5*vp.w/-P.z,60.),occ=0.;
-  for(int i=0;i<8;i++){float a=turn+float(i)*2.4,r=rad*(float(i)+1.)/8.;
-   vec3 D=viewPos(safe(uv+vec2(cos(a),sin(a))*r/res))-P; float l=length(D);
-   occ+=max(dot(N,D/max(l,1e-4))-.25,0.)*(1.-smoothstep(.2,.5,l));}
-  col*=1.-clamp(occ/8.*2.*ao,0.,.85);
- }
- if(bloom>0.){
-  vec3 b=vec3(0.);
-  for(int m=2;m<=5;m++){
-   vec2 o=exp2(float(m))/res*.6;
-   for(int i=0;i<4;i++){vec2 d=vec2(i<2?-1.:1.,mod(float(i),2.)<1.?-1.:1.);
-    b+=max(textureLod(tColor,safe(uv+d*o),float(m)).rgb-1.2,0.);}
-  }
-  col+=b*.25*bloom;
- }
- gl_FragColor=vec4(col,1.);
- #include <tonemapping_fragment>
- #include <colorspace_fragment>
-}`});
-const quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),quadMat); quad.frustumCulled=false;
-const quadScene=new THREE.Scene(); quadScene.add(quad);
-const prev=new Map(), vpNow=new THREE.Matrix4(); let frame=0;
-quad.onBeforeRender=(r,s,cam)=>{
- if(cam.viewport) u.vp.value.copy(cam.viewport); else u.vp.value.set(0,0,rt.width,rt.height);
- u.proj.value.copy(cam.projectionMatrix); u.invProj.value.copy(cam.projectionMatrixInverse);
- vpNow.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
- let e=prev.get(cam); if(!e) prev.set(cam,e={m:new THREE.Matrix4(),f:-9});
- if(frame-e.f>1) e.m.copy(vpNow); e.f=frame; const last=e.m;
- u.reproj.value.copy(vpNow).invert().premultiply(last); // current NDC -> previous clip
- last.copy(vpNow); quadMat.uniformsNeedUpdate=true;
-};
-function target(w,h){
- if(rt&&rt.width===w&&rt.height===h) return;
- if(rt){rt.dispose();rt.depthTexture.dispose();}
- rt=new THREE.WebGLRenderTarget(w,h,{type:THREE.HalfFloatType,samples:0,
-  generateMipmaps:false,minFilter:THREE.LinearFilter,
-  depthTexture:new THREE.DepthTexture(w,h,THREE.UnsignedIntType)});
- u.tColor.value=rt.texture; u.tDepth.value=rt.depthTexture; u.res.value.set(w,h);
-}
+    <hr>
+    <h3>2. SPZ Scene &amp; Lite Performance</h3>
+    <label>Load .spz / .ply / .splat</label>
+    <input id="spzFile" type="file" accept=".spz,.ply,.splat">
+    <div class="row">
+      <button id="loadSpzBtn" type="button">Load SPZ</button>
+      <button id="flipSpzBtn" type="button">Flip SPZ</button>
+      <button id="snapSpzBtn" type="button">Floor Y=0</button>
+    </div>
 
-const CAM=fx[6];
-const filmMat=new THREE.ShaderMaterial({transparent:true,depthTest:false,depthWrite:false,
-uniforms:{vp:{value:new THREE.Vector4()},time:{value:0},amt:{value:.4}},
-vertexShader:`void main(){gl_Position=vec4(position.xy,0.,1.);}`,
-fragmentShader:`uniform vec4 vp;uniform float time,amt;
-float hash(vec2 q){vec3 p=fract(vec3(q.xyx)*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}
-void main(){vec2 p=gl_FragCoord.xy-vp.xy, c=p/vp.zw-.5;
- vec2 q=floor(p/1.3)+mod(floor(time*30.),64.)*17.3; // new grain 30x a second, same in both eyes
- float g=hash(q)+hash(q+41.7)-1.;
- float v=smoothstep(.1,.5,dot(c,c))*.55*amt, a=abs(g)*.09*amt;
- gl_FragColor=vec4(vec3(step(0.,g))*a/max(a+v,1e-4),a+v);}`});
-const film=new THREE.Mesh(quad.geometry,filmMat); film.frustumCulled=false;
-film.onBeforeRender=(r,s,cam)=>{
- if(cam.viewport) filmMat.uniforms.vp.value.copy(cam.viewport); else {const v=r.getDrawingBufferSize(new THREE.Vector2());filmMat.uniforms.vp.value.set(0,0,v.x,v.y);}
- filmMat.uniformsNeedUpdate=true;
-};
-const filmScene=new THREE.Scene(); filmScene.add(film);
+    <label>Spark Lite Preset</label>
+    <select id="presetSelect">
+      <option value="ultra-lite">Ultra-Lite (Quest Max FPS)</option>
+      <option value="lite" selected>Lite (Recommended)</option>
+      <option value="balanced">Balanced (Desktop)</option>
+    </select>
 
-// ---- in-headset panel (drawn after effects, so it stays sharp) ----
-const ui=new THREE.Scene();
-const cv=document.createElement('canvas'); cv.width=512; cv.height=512;
-const g=cv.getContext('2d'), tex=new THREE.CanvasTexture(cv); tex.colorSpace=THREE.SRGBColorSpace;
-const panel=new THREE.Mesh(new THREE.PlaneGeometry(.64,.64),new THREE.MeshBasicMaterial({map:tex,toneMapped:false}));
-panel.position.set(.8,.65,-1.1); panel.rotation.y=-.5; ui.add(panel);
-let fps=0,note='';
-function draw(){
- g.fillStyle='#111a2b'; g.fillRect(0,0,512,512);
- g.font='26px sans-serif'; g.fillStyle='#fff'; g.fillText(`FPS ${fps.toFixed(0)}  ${note}`,16,40);
- fx.forEach((f,i)=>{const y=64+i*64;
-  g.fillStyle=f.on?'#2a9d8f':'#444'; g.fillRect(8,y,300,56);
-  g.fillStyle='#fff'; g.fillText(`${f.n}: ${f.on?'ON':'OFF'}`,18,y+37);
-  if(f.v!==undefined){g.fillText('−',335,y+37);g.fillText(f.v.toFixed(1),390,y+37);g.fillText('+',470,y+37);}
- });
- tex.needsUpdate=true;
-}
-const ray=new THREE.Raycaster();
-function click(){
- const h=ray.intersectObject(panel)[0]; if(!h) return;
- const x=h.uv.x*512,f=fx[Math.floor(((1-h.uv.y)*512-64)/64)]; if(!f) return;
- if(x<310){f.on=!f.on;note='';}
- else if(f.v!==undefined) f.v=THREE.MathUtils.clamp(f.v+(x>430?.1:x<380?-.1:0),0,1);
- draw();
-}
-for(let i=0;i<2;i++){
- const c=renderer.xr.getController(i);
- c.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V(),new V(0,0,-2)])));
- c.addEventListener('select',()=>{ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
-  ray.ray.direction.set(0,0,-1).transformDirection(c.matrixWorld);click();});
- ui.add(c);
-}
-renderer.domElement.addEventListener('click',e=>{ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),camera);click();});
+    <div class="rangeRow"><span>Splat Budget</span><input id="cfgSplats" type="range" min="60000" max="600000" step="20000" value="260000"><span id="cfgSplatsVal">260k</span></div>
+    <div class="rangeRow"><span>Max Radius</span><input id="cfgRadius" type="range" min="20" max="110" step="2" value="56"><span id="cfgRadiusVal">56</span></div>
+    <div class="rangeRow"><span>Sort ms</span><input id="cfgSort" type="range" min="10" max="100" step="2" value="36"><span id="cfgSortVal">36</span></div>
+    <div class="rangeRow"><span>Max SH</span><input id="cfgSh" type="range" min="0" max="2" step="1" value="1"><span id="cfgShVal">1</span></div>
 
-// ---- FPS guard: turns off one effect per slow 2 s window ----
-let frames=0,t0=0,slow=0;
-function guard(t){
- frames++; if(!t0){t0=t;return;}
- if(t-t0<2000) return;
- fps=frames*1000/(t-t0); frames=0; t0=t;
- const goal=renderer.xr.getSession()?.frameRate||(renderer.xr.isPresenting?72:60);
- slow=fps<goal*.9?slow+1:0;
- if(AUTO.on&&slow>=2){const f=[AO,DOF,MB,BLOOM,REF].find(f=>f.on); if(f){f.on=false;note='auto off: '+f.n;} slow=0;}
- draw();
-}
-renderer.xr.addEventListener('sessionend',()=>renderer.xr.setReferenceSpace(null));
-renderer.xr.addEventListener('sessionstart',()=>{ // lift the scene to table height; head tracking is unchanged
- renderer.xr.setReferenceSpace(renderer.xr.getReferenceSpace().getOffsetReferenceSpace(new XRRigidTransform({y:.75})));prev.clear();frames=t0=slow=0;});
+    <div class="rangeRow"><span>SPZ X</span><input id="spzX" type="range" min="-5" max="5" step="0.05" value="0"><span id="spzXVal">0.00</span></div>
+    <div class="rangeRow"><span>SPZ Y</span><input id="spzY" type="range" min="-4" max="4" step="0.05" value="0"><span id="spzYVal">0.00</span></div>
+    <div class="rangeRow"><span>SPZ Z</span><input id="spzZ" type="range" min="-5" max="5" step="0.05" value="0"><span id="spzZVal">0.00</span></div>
+    <div class="rangeRow"><span>SPZ Yaw°</span><input id="spzRotY" type="range" min="-180" max="180" step="2" value="0"><span id="spzRotYVal">0°</span></div>
+    <div class="rangeRow"><span>SPZ Scale</span><input id="spzScale" type="range" min="0.25" max="3" step="0.05" value="1"><span id="spzScaleVal">1.00</span></div>
 
-const eye=new V(), fwd=new V(), lastEye=new V(), q=new THREE.Quaternion(), lastQ=new THREE.Quaternion(), gaze=new THREE.Raycaster();
-let focusGoal=2, fast=0, lastT=0;
-function look(t){
- const dt=Math.min(Math.max((t-lastT)/1000,.001),.1); lastT=t;
- camera.getWorldPosition(eye); camera.getWorldQuaternion(q); camera.getWorldDirection(fwd);
- const turn=q.angleTo(lastQ)/dt, walk=eye.distanceTo(lastEye)/dt; lastQ.copy(q); lastEye.copy(eye);
- const want=frame<10?0:THREE.MathUtils.clamp(Math.max((turn-.9)/1.5,(walk-.7)/.8),0,1);
- fast+=(want-fast)*Math.min(1,dt*15);
- if(DOF.on&&frame%6===0){gaze.set(eye,fwd);const h=gaze.intersectObjects(scene.children.filter(o=>o.isMesh&&!o.userData.blob&&!movers.some(m=>m.ghosts.includes(o))),false)[0];focusGoal=h?THREE.MathUtils.clamp(h.distance,.4,8):6;}
- const ev=CAM.on?1-.22*Math.max(fwd.x,0)+.12*Math.max(-fwd.x,0):1; // window is to the right
- renderer.toneMappingExposure+=(ev-renderer.toneMappingExposure)*Math.min(1,dt*2);
- u.focus.value=1/THREE.MathUtils.lerp(1/u.focus.value,1/focusGoal,Math.min(1,dt*6));
-}
-let n=0; const size=new THREE.Vector2();
+    <hr>
+    <h3>3. VSplat &amp; Retargeting System</h3>
+    <label>Character .vsplat (uses assets/models/skeleton.glb hidden)</label>
+    <input id="vsplatFile" type="file" accept=".vsplat,.spz">
+    <label>Animation to Retarget (.fbx / .glb)</label>
+    <input id="animFile" type="file" accept=".fbx,.glb">
+    <label>Override Retarget Skeleton (optional)</label>
+    <input id="skeletonFile" type="file" accept=".glb,model/gltf-binary">
+    <div class="row">
+      <button id="loadVsplatBtn" type="button">Load VSplat</button>
+      <button id="loadAnimBtn" type="button">Retarget Anim</button>
+    </div>
+    <div class="row">
+      <button id="animPlayBtn" type="button">Pause / Play</button>
+      <button id="resetPoseBtn" type="button">Reset Pose</button>
+      <button id="turnCharBtn" type="button">Yaw +90°</button>
+    </div>
 
-// ---- splat: replaces the demo room, everything else stays ----
-const spark=new SparkRenderer({renderer,maxStdDev:Math.sqrt(5),lodSplatCount:200000,minSortIntervalMs:36});
-scene.add(spark);
-const relight=createSplatLight(), msg=document.getElementById('msg'), at=new V();
-let splat=null, bake=0, last=0;
-const byId=id=>document.getElementById(id);
-byId('splatFile').onchange=async e=>{
- const file=e.target.files[0]; if(!file) return;
- msg.textContent='Loading...';
- try{
-  const next=new SplatMesh({fileBytes:await file.arrayBuffer(),fileName:file.name,lod:true});
-  await next.initialized;
-  if(splat){scene.remove(splat);splat.dispose();}
-  splat=next; splat.rotation.x=Math.PI; scene.add(splat); ground();
-  room.forEach(o=>o.visible=false); floor.visible=false;
-  scene.children.forEach(o=>{if(o.isMesh&&o!==splat&&o!==spark&&o.position.z<=-2.9)o.visible=false;});
-  scene.background=new THREE.Color(0); scene.fog=null;
-  AO.on=DOF.on=MB.on=false; draw(); // splats write no depth
-  msg.textContent='Loaded. Enter VR';
- }catch(err){msg.textContent='Load failed: '+err.message;}
-};
-function ground(){ // put the splat floor on the real floor (the demo lifts the view by .75)
- splat.position.y=0; splat.updateMatrixWorld(true);
- const b=splat.getBoundingBox().applyMatrix4(splat.matrixWorld);
- splat.position.y=-.75-b.min.y; bake=90;
-}
-byId('flipBtn').onclick=()=>{if(splat){splat.rotation.x=splat.rotation.x?0:Math.PI;ground();}};
-byId('upBtn').onclick=()=>{if(splat){splat.position.y+=.2;bake=90;}};
-byId('downBtn').onclick=()=>{if(splat){splat.position.y-=.2;bake=90;}};
-function splatTick(t){
- const dt=Math.min((t-last)/1000,.1); last=t;
- if(!splat) return;
- under.visible=false;
- const L=relight.u;
- [mirror,movers[0].solid,movers[1].solid].forEach((o,i)=>L['o'+i].value.set(o.position.x,o.position.y,o.position.z,i?.09:.32));
- camera.getWorldPosition(L.eye.value);
- if(renderer.xr.isPresenting){renderer.xr.getController(0).getWorldPosition(at);L.lamp.value.set(at.x,at.y,at.z,1);}
- else L.lamp.value.w=0;
- relight.update(splat,dt);
- if(bake>0&&--bake===0){ // reflections from the splat
-  mirror.visible=false; movers.forEach(m=>[m.solid,m.copy,...m.ghosts].forEach(o=>o.position.y=100));
-  cube.update(renderer,scene); mirror.visible=true;
-  spark.renderEnvMap?.({renderer,scene,worldCenter:mirror.position,hideObjects:[mirror]})
-   .then(env=>{scene.environment=env;}).catch(err=>console.warn(err));
- }
-}
-renderer.setAnimationLoop(t=>{
- guard(t); frame++; look(t);
- if(frame===2){ // bake the still objects once
-  mirror.visible=false; movers.forEach(m=>[m.solid,m.copy,...m.ghosts].forEach(o=>o.position.y=100));
-  cube.update(renderer,scene); mirror.visible=true;
- }
- move(t*.001);
- const G=mirrorMat.uniforms, bar=movers[2].solid, bx=Math.cos(bar.rotation.z)*.45, by=Math.sin(bar.rotation.z)*.45;
- G.o0.value.copy(movers[0].solid.position); G.o1.value.copy(movers[1].solid.position);
- G.ba.value.copy(bar.position); G.ba.value.x-=bx; G.ba.value.y-=by; G.bb.value.copy(bar.position); G.bb.value.x+=bx; G.bb.value.y+=by;
- mirrorMat.uniforms.k.value=REF.on?REF.v:0;
- under.visible=REF.on; floorMat.transparent=REF.on; floorMat.opacity=REF.on?1-.45*REF.v:1;
- splatTick(t);
- const out=renderer.getRenderTarget(); // XR framebuffer in VR, null on desktop
- // cube.update restores the target, so this is still the XR one
- if(out) target(out.width,out.height); else {renderer.getDrawingBufferSize(size);target(size.x,size.y);}
- u.mb.value=MB.on&&fast>.03?Math.min(1,MB.v*fast*1.6):0; u.dof.value=DOF.on?DOF.v:0; u.ao.value=AO.on?AO.v:0; u.bloom.value=0; halos.forEach(h=>{h.visible=BLOOM.on;h.material.opacity=BLOOM.v;});
- if(!splat&&(u.dof.value||u.ao.value||u.mb.value||frame<3)){ // first frames warm up the shader
-  renderer.setRenderTarget(rt); renderer.render(scene,camera);
-  renderer.setRenderTarget(out); renderer.render(quadScene,camera);
- } else renderer.render(scene,camera); // fast path: straight to the headset
- renderer.autoClear=false;
- if(CAM.on){filmMat.uniforms.time.value=t*.001; filmMat.uniforms.amt.value=CAM.v; renderer.render(filmScene,camera);}
- renderer.clearDepth(); renderer.render(ui,camera); renderer.autoClear=true;
-});
-addEventListener('resize',()=>{if(renderer.xr.isPresenting)return;camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
-draw();
-</script></body></html>
+    <hr>
+    <h3>4. Import .glb &amp; Folder Models</h3>
+    <label>Import .glb (spawns in front of you + adds to VR Toolbar)</label>
+    <input id="catalogGlbFile" type="file" accept=".glb,model/gltf-binary" multiple>
+    <div class="row">
+      <button id="addGlbBtn" type="button">Import &amp; Spawn GLB</button>
+      <button id="rescanModelsBtn" type="button">Scan assets/models</button>
+    </div>
+    <div class="row">
+      <button id="clearObjsBtn" type="button">Clear Objects</button>
+      <button id="resetSphereBtn" type="button">Reset Test Sphere</button>
+    </div>
+    <label class="checkRow"><input id="gravityChk" type="checkbox" checked> Enable gravity &amp; floor bounce</label>
+    <label class="checkRow"><input id="armsChk" type="checkbox" checked> Enable rigged arms (assets/models/arms.glb)</label>
+    <div class="row">
+      <button id="exitXrBtn" type="button">Exit VR/AR</button>
+    </div>
+    <div style="margin-top:8px;color:#94a3b8;font-size:11px;line-height:1.45;">
+      <b>Controls inside VR/AR:</b><br>
+      • <b>Two-Hand Pinch + Move:</b> Resize &amp; move any object!<br>
+      • <b>Left Joystick:</b> Walk / Strafe • <b>Right Joystick:</b> Turn / Height<br>
+      • <b>Thumbstick Click (L or R)</b> or <b>Left-Palm Circle Tap:</b> Toggle VR Toolbar<br>
+      • <b>Folder Auto-Load:</b> Put models in <code>assets/models/animals/*.glb</code>, <code>objects/*.glb</code>, etc. (or list in <code>assets/models/manifest.json</code>).
+    </div>
+  </section>
+
+  <script>
+    window.addEventListener('error', (e) => {
+      const box = document.getElementById('fatal');
+      if (box) { box.style.display = 'block'; box.textContent = `Error: ${e.message}\n${e.error?.stack || ''}`; }
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      const box = document.getElementById('fatal');
+      if (box) { box.style.display = 'block'; box.textContent = `Unhandled Rejection:\n${e.reason?.stack || e.reason?.message || e.reason}`; }
+    });
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+    import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+    import { VisualsManager } from './visuals.js';
+    import { ImportManager, LITE_PRESETS } from './import.js';
+    import { initHands } from './hands.js';
+    import { initToolbar } from './toolbar.js';
+    import { initRealism } from './realism.js';
+
+    const canvas = document.getElementById('view');
+    const panel = document.getElementById('panel');
+    const statusBadge = document.getElementById('statusBadge');
+    const toastEl = document.getElementById('toast');
+    let toastTimer = null;
+
+    const setStatus = (msg) => { statusBadge.textContent = String(msg || ''); };
+    const showToast = (msg, ms = 2400) => {
+      toastEl.textContent = String(msg || '');
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+    };
+    const showError = (err) => {
+      const msg = err?.message || String(err);
+      console.error(err);
+      setStatus('Error: ' + msg);
+      showToast('Error: ' + msg, 3800);
+    };
+
+    // =========================================================================
+    // 1. RENDERER, SCENE, PLAYER RIG & REALISM VISUALS
+    // =========================================================================
+    const isQuest = /Quest|Oculus|Android/i.test(navigator.userAgent);
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: !isQuest,
+      alpha: true,
+      powerPreference: 'high-performance',
+      stencil: false,
+      depth: true
+    });
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, isQuest ? 1.15 : 1.5));
+    renderer.setSize(innerWidth, innerHeight, false);
+    renderer.setClearColor(0x0b1118, 1);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.xr.enabled = true;
+    renderer.xr.setReferenceSpaceType('local-floor');
+
+    const scene = new THREE.Scene();
+
+    const playerRig = new THREE.Group();
+    playerRig.name = 'XR_PLAYER_RIG';
+    scene.add(playerRig);
+
+    const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.04, 100);
+    camera.position.set(0, 1.42, 0.95);
+    playerRig.add(camera);
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.target.set(0, 1.05, -1.05);
+    controls.update();
+
+    const visuals = new VisualsManager({ renderer, scene, camera, isQuest });
+
+    // =========================================================================
+    // 2. SHARED APP CONTEXT
+    // =========================================================================
+    const updateHooks = new Set();
+    const gltfLoader = new GLTFLoader();
+
+    function makeHandSlot(side) {
+      return {
+        side, active: false, isHand: false, isController: false,
+        xrHand: null, controller: null, grip: null, gamepad: null,
+        pos: new THREE.Vector3(), prevPos: new THREE.Vector3(), hasPrevPos: false,
+        quat: new THREE.Quaternion(), vel: new THREE.Vector3(),
+        rayOrigin: new THREE.Vector3(), rayDir: new THREE.Vector3(0, 0, -1),
+        pinching: false, gripping: false, stickBtnPrev: false
+      };
+    }
+
+    const APP = {
+      THREE, scene, camera, renderer, playerRig, gltfLoader, visuals,
+      entities: [],
+      gravityEnabled: true,
+      turnMode: 'snap',
+      headPos: new THREE.Vector3(0, 1.5, 0),
+      headFwd: new THREE.Vector3(0, 0, -1),
+      headUp: new THREE.Vector3(0, 1, 0),
+      hands: { left: makeHandSlot('left'), right: makeHandSlot('right') },
+      getFloorYAt: () => 0,
+      onUpdate: (fn) => { updateHooks.add(fn); return () => updateHooks.delete(fn); },
+      ui: { toast: showToast },
+      clearSpawnedEntities: () => {
+        for (const ent of APP.entities) {
+          if (ent.group?.parent) ent.group.parent.remove(ent.group);
+          APP.importer?.unregisterSceneItem?.(ent.id);
+        }
+        APP.entities.length = 0;
+        APP.ui.toast('Cleared all objects');
+      }
+    };
+    window.APP = APP;
+
+    // =========================================================================
+    // 3. INITIALIZE IMPORT MANAGER, TOOLBAR & HANDS
+    // =========================================================================
+    const importer = new ImportManager({
+      scene, renderer, camera, isQuest,
+      getHeadPose: () => ({
+        headPos: APP.headPos,
+        headFwd: APP.headFwd,
+        headUp: APP.headUp,
+        rigY: playerRig.position.y
+      }),
+      onEnhanceObject: (obj) => visuals.enhanceObject(obj),
+      onSpzChange: (hasSpz) => {
+        visuals._hasSpz = !!hasSpz;
+        visuals.setHasSpzScene(!!hasSpz);
+      },
+      onStatus: setStatus,
+      onError: showError,
+      onCatalogChange: () => APP.toolbar?.refreshCatalog?.(),
+      onSceneChange: () => APP.toolbar?.refreshSceneList?.()
+    });
+    APP.importer = importer;
+
+    const toolbar = initToolbar(APP);
+    const handsApi = initHands(APP);
+
+    function spawnTestSphere(pos = null) {
+      const ent = importer.spawnEntity('builtin_sphere', pos, { floating: true });
+      if (ent) {
+        APP.entities.push(ent);
+        showToast('Test Sphere spawned in front of you!');
+      }
+      return ent;
+    }
+
+    // Place initial sphere comfortably 1.05m ahead of user's VR start origin (never inside user!)
+    spawnTestSphere(new THREE.Vector3(0, 1.15, -1.05));
+    importer.discoverRepoModels?.('./assets/models/').catch(() => {});
+
+    // =========================================================================
+    // 4. WEBXR CONTROLLERS, HAND TRACKING & TRUE VIEWER-POSE LOCOMOTION
+    // =========================================================================
+    const controllerModelFactory = new XRControllerModelFactory();
+    const handModelFactory = new XRHandModelFactory();
+
+    const xrSlotsByIndex = [0, 1].map((idx) => {
+      const controller = renderer.xr.getController(idx);
+      const grip = renderer.xr.getControllerGrip(idx);
+      const xrHand = renderer.xr.getHand(idx);
+
+      grip.add(controllerModelFactory.createControllerModel(grip));
+      xrHand.add(handModelFactory.createHandModel(xrHand, 'mesh'));
+
+      playerRig.add(controller);
+      playerRig.add(grip);
+      playerRig.add(xrHand);
+
+      const rec = { idx, controller, grip, xrHand, handedness: null, inputSource: null, selecting: false, squeezing: false };
+      controller.addEventListener('connected', (e) => {
+        rec.inputSource = e.data;
+        rec.handedness = e.data?.handedness === 'left' ? 'left' : (e.data?.handedness === 'right' ? 'right' : null);
+      });
+      controller.addEventListener('disconnected', () => {
+        rec.inputSource = null; rec.handedness = null; rec.selecting = false; rec.squeezing = false;
+      });
+      controller.addEventListener('selectstart', () => { rec.selecting = true; });
+      controller.addEventListener('selectend', () => { rec.selecting = false; });
+      controller.addEventListener('squeezestart', () => { rec.squeezing = true; });
+      controller.addEventListener('squeezeend', () => { rec.squeezing = false; });
+      return rec;
+    });
+
+    const _localHeadPos = new THREE.Vector3(0, 1.5, 0);
+    const _localHeadQuat = new THREE.Quaternion();
+    const _worldHeadQuat = new THREE.Quaternion();
+    const _headAfter = new THREE.Vector3();
+    const _xrPinchA = new THREE.Vector3(), _xrPinchB = new THREE.Vector3();
+    const _moveFwd = new THREE.Vector3(), _moveRight = new THREE.Vector3();
+    let snapTurnReady = true;
+
+    function syncHeadPose(xrFrame) {
+      if (renderer.xr.isPresenting) {
+        const refSpace = renderer.xr.getReferenceSpace();
+        const pose = (xrFrame && refSpace) ? xrFrame.getViewerPose(refSpace) : null;
+        if (pose) {
+          const p = pose.transform.position, o = pose.transform.orientation;
+          _localHeadPos.set(p.x, p.y, p.z);
+          _localHeadQuat.set(o.x, o.y, o.z, o.w);
+          playerRig.updateMatrixWorld(true);
+          APP.headPos.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
+          _worldHeadQuat.copy(playerRig.quaternion).multiply(_localHeadQuat);
+          APP.headFwd.set(0, 0, -1).applyQuaternion(_worldHeadQuat).normalize();
+          APP.headUp.set(0, 1, 0).applyQuaternion(_worldHeadQuat).normalize();
+          return;
+        }
+        // Fallback to left XR eye camera if viewerPose wasn't ready yet
+        const xrCam = renderer.xr.getCamera();
+        const eye = xrCam?.cameras?.[0] || xrCam;
+        if (eye) {
+          eye.updateMatrixWorld(true);
+          eye.getWorldPosition(APP.headPos);
+          eye.getWorldDirection(APP.headFwd);
+          eye.getWorldQuaternion(_worldHeadQuat);
+          APP.headUp.set(0, 1, 0).applyQuaternion(_worldHeadQuat).normalize();
+          return;
+        }
+      }
+      camera.updateMatrixWorld(true);
+      camera.getWorldPosition(APP.headPos);
+      camera.getWorldDirection(APP.headFwd);
+      APP.headUp.set(0, 1, 0).applyQuaternion(camera.getWorldQuaternion(_worldHeadQuat)).normalize();
+    }
+
+    function rotateRigAroundHead(angleRad) {
+      const bx = APP.headPos.x, bz = APP.headPos.z;
+      playerRig.rotation.y += angleRad;
+      playerRig.updateMatrixWorld(true);
+      _headAfter.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
+      playerRig.position.x += bx - _headAfter.x;
+      playerRig.position.z += bz - _headAfter.z;
+      playerRig.updateMatrixWorld(true);
+      APP.headPos.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
+      _worldHeadQuat.copy(playerRig.quaternion).multiply(_localHeadQuat);
+      APP.headFwd.set(0, 0, -1).applyQuaternion(_worldHeadQuat).normalize();
+      APP.headUp.set(0, 1, 0).applyQuaternion(_worldHeadQuat).normalize();
+    }
+
+    function getStickAxes(gamepad) {
+      const a = gamepad?.axes || [];
+      if (a.length >= 4) return { x: a[2] || 0, y: a[3] || 0 };
+      return { x: a[0] || 0, y: a[1] || 0 };
+    }
+
+    function syncXRInputs(dt) {
+      APP.hands.left.active = false;
+      APP.hands.right.active = false;
+      if (!renderer.xr.isPresenting) return;
+
+      playerRig.updateMatrixWorld(true);
+
+      for (const rec of xrSlotsByIndex) {
+        if (!rec.handedness || !rec.inputSource) continue;
+        const slot = APP.hands[rec.handedness];
+        if (!slot) continue;
+
+        const isHand = !!rec.inputSource.hand;
+        slot.active = true;
+        slot.isHand = isHand;
+        slot.isController = !isHand;
+        slot.xrHand = isHand ? rec.xrHand : null;
+        slot.controller = rec.controller;
+        slot.grip = rec.grip;
+        slot.gamepad = rec.inputSource.gamepad || null;
+
+        if (isHand) {
+          const jWrist = rec.xrHand.joints?.['wrist'];
+          if (jWrist?.visible) { jWrist.getWorldPosition(slot.pos); jWrist.getWorldQuaternion(slot.quat); }
+          const jThumb = rec.xrHand.joints?.['thumb-tip'], jIndex = rec.xrHand.joints?.['index-finger-tip'];
+          if (jThumb?.visible && jIndex?.visible) {
+            jThumb.getWorldPosition(_xrPinchA); jIndex.getWorldPosition(_xrPinchB);
+            slot.pinching = _xrPinchA.distanceTo(_xrPinchB) < 0.034 || rec.selecting;
+          } else slot.pinching = rec.selecting;
+          slot.gripping = rec.squeezing;
+        } else {
+          rec.grip.getWorldPosition(slot.pos);
+          rec.grip.getWorldQuaternion(slot.quat);
+          rec.controller.getWorldPosition(slot.rayOrigin);
+          rec.controller.getWorldDirection(slot.rayDir).negate().normalize();
+          slot.pinching = rec.selecting;
+          slot.gripping = rec.squeezing;
+
+          const stickClick = !!(slot.gamepad?.buttons?.[3]?.pressed);
+          if (stickClick && !slot.stickBtnPrev) toolbar?.toggle();
+          slot.stickBtnPrev = stickClick;
+        }
+
+        if (slot.hasPrevPos && dt > 0.001) {
+          slot.vel.subVectors(slot.pos, slot.prevPos).divideScalar(dt);
+          if (slot.vel.lengthSq() > 144) slot.vel.setLength(12);
+        } else { slot.vel.set(0, 0, 0); slot.hasPrevPos = true; }
+        slot.prevPos.copy(slot.pos);
+      }
+
+      const deadzone = 0.16;
+      if (APP.hands.left.isController && APP.hands.left.gamepad) {
+        const { x, y } = getStickAxes(APP.hands.left.gamepad);
+        if (Math.abs(x) > deadzone || Math.abs(y) > deadzone) {
+          _moveFwd.copy(APP.headFwd);
+          _moveFwd.y = 0;
+          if (_moveFwd.lengthSq() < 0.04) {
+            _moveFwd.copy(APP.headUp);
+            if (APP.headFwd.y < 0) _moveFwd.negate();
+            _moveFwd.y = 0;
+          }
+          if (_moveFwd.lengthSq() < 1e-4) _moveFwd.set(0, 0, -1);
+          _moveFwd.normalize();
+          _moveRight.crossVectors(_moveFwd, THREE.Object3D.DEFAULT_UP).normalize();
+
+          const speed = 1.75;
+          playerRig.position.addScaledVector(_moveFwd, -y * speed * dt);
+          playerRig.position.addScaledVector(_moveRight, x * speed * dt);
+          playerRig.updateMatrixWorld(true);
+          APP.headPos.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
+        }
+      }
+
+      if (APP.hands.right.isController && APP.hands.right.gamepad) {
+        const { x, y } = getStickAxes(APP.hands.right.gamepad);
+        if (APP.turnMode === 'smooth') {
+          if (Math.abs(x) > deadzone) rotateRigAroundHead(-x * 1.65 * dt);
+        } else {
+          if (Math.abs(x) > 0.65 && snapTurnReady) {
+            rotateRigAroundHead(x > 0 ? -Math.PI / 6 : Math.PI / 6);
+            snapTurnReady = false;
+          } else if (Math.abs(x) < 0.25) snapTurnReady = true;
+        }
+        if (Math.abs(y) > deadzone) {
+          playerRig.position.y = Math.max(-0.5, playerRig.position.y - y * 1.2 * dt);
+          playerRig.updateMatrixWorld(true);
+          APP.headPos.copy(_localHeadPos).applyMatrix4(playerRig.matrixWorld);
+        }
+      }
+    }
+
+    // =========================================================================
+    // 5. VR / AR SESSION LAUNCHERS
+    // =========================================================================
+    async function startXR(mode) {
+      if (!navigator.xr) throw new Error('WebXR is not supported on this browser/device.');
+      if (!(await navigator.xr.isSessionSupported(mode))) throw new Error(`${mode} is not supported on this device.`);
+
+      const isAR = mode === 'immersive-ar';
+      const session = await navigator.xr.requestSession(mode, {
+        optionalFeatures: isAR ? ['local-floor', 'hand-tracking', 'hit-test'] : ['local-floor', 'bounded-floor', 'hand-tracking']
+      });
+
+      playerRig.position.set(0, 0, 0); playerRig.rotation.set(0, 0, 0);
+      controls.enabled = false;
+      visuals.setARMode(isAR);
+      if (isAR) { scene.background = null; renderer.setClearAlpha(0); }
+      else { renderer.setClearAlpha(1); }
+
+      session.addEventListener('end', () => {
+        visuals.setARMode(false);
+        playerRig.position.set(0, 0, 0); playerRig.rotation.set(0, 0, 0);
+        camera.position.set(0, 1.42, 0.95);
+        controls.enabled = true; controls.target.set(0, 1.05, -1.05); controls.update();
+        renderer.setClearAlpha(1);
+        APP.hands.left.active = false; APP.hands.right.active = false;
+        APP.hands.left.hasPrevPos = false; APP.hands.right.hasPrevPos = false;
+        setStatus('Exited XR session.');
+      });
+
+      await renderer.xr.setSession(session);
+      panel.classList.add('hidden');
+      setStatus(`Active in ${isAR ? 'AR Passthrough' : 'VR'}`);
+      showToast('Click thumbstick or tap left-palm circle for VR Toolbar', 3200);
+    }
+
+    // =========================================================================
+    // 6. UI WIRING
+    // =========================================================================
+    document.getElementById('panelToggleBtn').onclick = () => panel.classList.toggle('hidden');
+    document.getElementById('enterVRBtn').onclick = () => startXR('immersive-vr').catch(showError);
+    document.getElementById('enterARBtn').onclick = () => startXR('immersive-ar').catch(showError);
+    document.getElementById('vrToolbarBtn').onclick = () => toolbar?.toggle();
+    document.getElementById('spawnSphereBtn').onclick = () => spawnTestSphere(null);
+    document.getElementById('exitXrBtn').onclick = () => renderer.xr.getSession()?.end?.().catch(() => {});
+
+    const depthChk = document.getElementById('depthBlurChk');
+    const motionChk = document.getElementById('motionBlurChk');
+    depthChk.checked = visuals.settings.depthBlur;
+    motionChk.checked = visuals.settings.motionBlur;
+    document.getElementById('shadowsChk').onchange = (e) => visuals.setShadowsEnabled(e.target.checked);
+    depthChk.onchange = (e) => visuals.setDepthBlurEnabled(e.target.checked);
+    motionChk.onchange = (e) => visuals.setMotionBlurEnabled(e.target.checked);
+    document.getElementById('exposureSlider').oninput = (e) => {
+      const v = Number(e.target.value);
+      document.getElementById('exposureVal').textContent = v.toFixed(2);
+      visuals.setExposure(v);
+    };
+
+    document.getElementById('loadSpzBtn').onclick = async () => {
+      try {
+        const f = document.getElementById('spzFile').files?.[0];
+        if (!f) throw new Error('Select an .spz/.ply/.splat file first.');
+        await importer.loadSpzFromFile(f);
+        syncSpzSliders();
+      } catch (e) { showError(e); }
+    };
+    document.getElementById('flipSpzBtn').onclick = () => { importer.flipSpz(); syncSpzSliders(); };
+    document.getElementById('snapSpzBtn').onclick = () => { importer.snapSpzFloorToZero(); syncSpzSliders(); };
+
+    function syncSpzSliders() {
+      const t = importer.spzTransform;
+      for (const [id, val, txt] of [
+        ['spzX', t.x, t.x.toFixed(2)], ['spzY', t.y, t.y.toFixed(2)], ['spzZ', t.z, t.z.toFixed(2)],
+        ['spzRotY', t.rotYDeg, `${Math.round(t.rotYDeg)}°`], ['spzScale', t.scale, t.scale.toFixed(2)]
+      ]) {
+        document.getElementById(id).value = val;
+        document.getElementById(id + 'Val').textContent = txt;
+      }
+    }
+    for (const [id, key, fmt] of [
+      ['spzX', 'x', (v) => v.toFixed(2)], ['spzY', 'y', (v) => v.toFixed(2)], ['spzZ', 'z', (v) => v.toFixed(2)],
+      ['spzRotY', 'rotYDeg', (v) => `${Math.round(v)}°`], ['spzScale', 'scale', (v) => v.toFixed(2)]
+    ]) {
+      document.getElementById(id).oninput = (e) => {
+        importer.spzTransform[key] = Number(e.target.value);
+        document.getElementById(id + 'Val').textContent = fmt(importer.spzTransform[key]);
+        importer.applySpzTransform();
+      };
+    }
+
+    function syncPerfSliders() {
+      const c = importer.sparkConfig;
+      document.getElementById('cfgSplats').value = c.lodSplatCount;
+      document.getElementById('cfgSplatsVal').textContent = `${Math.round(c.lodSplatCount / 1000)}k`;
+      document.getElementById('cfgRadius').value = c.maxPixelRadius;
+      document.getElementById('cfgRadiusVal').textContent = String(c.maxPixelRadius);
+      document.getElementById('cfgSort').value = c.minSortIntervalMs;
+      document.getElementById('cfgSortVal').textContent = String(c.minSortIntervalMs);
+      document.getElementById('cfgSh').value = c.maxSh;
+      document.getElementById('cfgShVal').textContent = String(c.maxSh);
+    }
+    const presetSel = document.getElementById('presetSelect');
+    presetSel.value = importer.sparkPreset;
+    syncPerfSliders();
+    presetSel.onchange = (e) => { if (LITE_PRESETS[e.target.value]) { importer.applyLitePreset(e.target.value); syncPerfSliders(); } };
+    document.getElementById('cfgSplats').oninput = (e) => { const v = Number(e.target.value); document.getElementById('cfgSplatsVal').textContent = `${Math.round(v / 1000)}k`; importer.setSparkParam('lodSplatCount', v); };
+    document.getElementById('cfgRadius').oninput = (e) => { const v = Number(e.target.value); document.getElementById('cfgRadiusVal').textContent = String(v); importer.setSparkParam('maxPixelRadius', v); };
+    document.getElementById('cfgSort').oninput = (e) => { const v = Number(e.target.value); document.getElementById('cfgSortVal').textContent = String(v); importer.setSparkParam('minSortIntervalMs', v); };
+    document.getElementById('cfgSh').oninput = (e) => { const v = Number(e.target.value); document.getElementById('cfgShVal').textContent = String(v); importer.setSparkParam('maxSh', v); };
+
+    document.getElementById('skeletonFile').onchange = async (e) => {
+      try { const f = e.target.files?.[0]; if (f) await importer.loadSkeletonFromFile(f); } catch (err) { showError(err); }
+    };
+    document.getElementById('loadVsplatBtn').onclick = async () => {
+      try {
+        const f = document.getElementById('vsplatFile').files?.[0];
+        if (!f) throw new Error('Choose a .vsplat file first.');
+        await importer.loadVsplatFromFile(f);
+      } catch (err) { showError(err); }
+    };
+    document.getElementById('loadAnimBtn').onclick = async () => {
+      try {
+        const f = document.getElementById('animFile').files?.[0];
+        if (!f) throw new Error('Choose an .fbx or .glb animation file first.');
+        await importer.loadAnimationFromFile(f);
+      } catch (err) { showError(err); }
+    };
+    document.getElementById('animPlayBtn').onclick = () => { importer.setAnimPlaying(!importer.animPlaying); showToast(importer.animPlaying ? 'Playing' : 'Paused'); };
+    document.getElementById('resetPoseBtn').onclick = () => { importer.resetCharacterPose(); showToast('Pose reset'); };
+    document.getElementById('turnCharBtn').onclick = () => importer.rotateVsplatYaw90();
+
+    document.getElementById('addGlbBtn').onclick = async () => {
+      try {
+        const files = Array.from(document.getElementById('catalogGlbFile').files || []);
+        if (!files.length) throw new Error('Choose one or more .glb models first.');
+        for (const f of files) {
+          const id = await importer.importGlbToCatalog(f);
+          if (id) {
+            const ent = importer.spawnEntity(id, null, { floating: true });
+            if (ent) APP.entities.push(ent);
+          }
+        }
+        showToast(`Spawned ${files.length} GLB model(s) in front of you!`);
+      } catch (err) { showError(err); }
+    };
+    document.getElementById('rescanModelsBtn').onclick = async () => {
+      const count = (await importer.discoverRepoModels?.('./assets/models/')) || 0;
+      showToast(`Found ${count} folder model(s) in assets/models`);
+    };
+    document.getElementById('clearObjsBtn').onclick = () => APP.clearSpawnedEntities();
+    document.getElementById('gravityChk').onchange = (e) => {
+      APP.gravityEnabled = e.target.checked;
+      for (const ent of APP.entities) if (ent.physics && !ent.floatingUntilGrab) ent.physics.gravity = APP.gravityEnabled;
+    };
+    document.getElementById('armsChk').onchange = (e) => handsApi?.setEnabled(e.target.checked);
+    document.getElementById('resetSphereBtn').onclick = () => {
+      const existing = APP.entities.find((e) => e.id.includes('builtin_sphere'));
+      if (existing) {
+        const { pos } = importer.getFrontSpawnPose(0.95, -0.14);
+        existing.group.position.copy(pos);
+        existing.floatingUntilGrab = true;
+        existing.physics.vel.set(0, 0, 0);
+        existing.physics.angVel.set(0, 0, 0);
+        showToast('Test Sphere reset in front of you');
+      } else spawnTestSphere(null);
+    };
+
+    // =========================================================================
+    // 7. MAIN LOOP
+    // =========================================================================
+    let prevTime = performance.now(), elapsed = 0;
+
+    initRealism(APP, importer);
+    renderer.setAnimationLoop((now, xrFrame) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
+      prevTime = now;
+      elapsed += dt;
+
+      if (!renderer.xr.isPresenting) controls.update();
+
+      syncHeadPose(xrFrame);
+      syncXRInputs(dt);
+      importer.update(dt);
+      for (const fn of updateHooks) fn(dt, elapsed);
+      visuals.update(dt, APP.headPos, APP.headFwd, APP.entities);
+
+      visuals.render();
+    });
+
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setPixelRatio(Math.min(devicePixelRatio || 1, isQuest ? 1.15 : 1.5));
+      renderer.setSize(innerWidth, innerHeight, false);
+      visuals.resize(innerWidth, innerHeight);
+    });
+  </script>
+</body>
+</html>

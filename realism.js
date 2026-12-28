@@ -73,7 +73,7 @@ export function initRealism(APP, importer) {
     if (!importer.spark?.renderEnvMap) return;
     busy = true;
     try {
-      const hide = [film, panel, mirror, importer.vsplatGroup, ...blobs.values(), ...APP.entities.map(e => e.group)];
+      const hide = [film, mirror, importer.vsplatGroup, ...blobs.values(), ...APP.entities.map(e => e.group)];
       const tex = await importer.spark.renderEnvMap({
         renderer, scene, worldCenter: APP.headPos.clone(), hideObjects: hide
       });
@@ -87,68 +87,9 @@ export function initRealism(APP, importer) {
     } finally { busy = false; }
   }
 
-  // Same VR settings as the working demo
-  renderer.xr.setFramebufferScaleFactor(0.85);
-  renderer.xr.setFoveation(1);
-
-  // In-headset panel: point and trigger (or pinch)
-  const cv = document.createElement('canvas'); cv.width = cv.height = 512;
-  const cx = cv.getContext('2d'), tex2 = new THREE.CanvasTexture(cv);
-  tex2.colorSpace = THREE.SRGBColorSpace;
-  const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.5),
-    new THREE.MeshBasicMaterial({ map: tex2, toneMapped: false, transparent: true, depthTest: false, depthWrite: false }));
-  panel.renderOrder = 10001; panel.visible = false; scene.add(panel);
-  const names = ['Splat light', 'Splat shadow', 'Splat gloss'];
-  let panelAge = 0;
-
-  function draw() {
-    cx.fillStyle = '#111a2b'; cx.fillRect(0, 0, 512, 512);
-    cx.font = '30px sans-serif';
-    for (let i = 0; i < 4; i++) {
-      const y = 40 + i * 110;
-      cx.fillStyle = i ? '#26415e' : enabled ? '#2a9d8f' : '#555'; cx.fillRect(12, y, 488, 88);
-      cx.fillStyle = '#fff';
-      if (!i) { cx.fillText(`Realism: ${enabled ? 'ON' : 'OFF'}`, 30, y + 55); continue; }
-      cx.fillText(names[i - 1], 30, y + 55);
-      cx.fillText('−', 310, y + 55); cx.fillText(Number(sliders[i - 1].value).toFixed(2), 360, y + 55); cx.fillText('+', 460, y + 55);
-    }
-    tex2.needsUpdate = true;
-  }
-
-  const ray = new THREE.Raycaster();
-  for (let i = 0; i < 2; i++) {
-    const ctl = renderer.xr.getController(i);
-    ctl.addEventListener('select', () => {
-      if (!panel.visible) return;
-      ray.ray.origin.setFromMatrixPosition(ctl.matrixWorld);
-      ray.ray.direction.set(0, 0, -1).transformDirection(ctl.matrixWorld);
-      const hit = ray.intersectObject(panel)[0]; if (!hit) return;
-      const x = hit.uv.x * 512, row = Math.floor(((1 - hit.uv.y) * 512 - 40) / 110);
-      if (row === 0) label.firstChild.click();
-      else if (row > 0 && row < 4 && x > 280) {
-        const el = sliders[row - 1];
-        el.value = Number(el.value) + (x > 420 ? 0.1 : x < 350 ? -0.1 : 0);
-      }
-      draw();
-    });
-  }
-
-  function updatePanel(dt) {
-    if (!renderer.xr.isPresenting) { panel.visible = false; panelAge = 0; return; }
-    if (panel.visible) return;
-    panelAge += dt;
-    if (panelAge < 1) return; // wait for head tracking
-    const f = APP.headFwd.clone().setY(0).normalize();
-    panel.position.copy(APP.headPos).addScaledVector(f, 1);
-    panel.position.x += -f.z * 0.55; panel.position.z += f.x * 0.55; panel.position.y -= 0.2;
-    panel.lookAt(APP.headPos);
-    panel.visible = true; draw();
-  }
-
   APP.onUpdate((dt, elapsed) => {
     film.material.uniforms.time.value = performance.now() * 0.001;
-    film.visible = enabled;
-    updatePanel(dt);
+    film.visible = enabled && !renderer.xr.isPresenting; // flat screen only
     updateBlobs();
     const splat = importer.activeSpz;
     const u = relight.u;
@@ -172,8 +113,8 @@ export function initRealism(APP, importer) {
     if (!splat) { captured = null; pendingKey = ''; mirror.visible = false; scene.environment = originalEnv; return; }
     const key = splat.uuid + splat.matrixWorld.elements.map(n => n.toFixed(2)).join();
     if (key !== pendingKey) { pendingKey = key; stableFor = 0; return; }
-    // wait until the scene settles, then capture once (also inside VR)
-    if (stableFor < 1.5 && !busy) {
+    // wait until the scene settles; capture on the flat screen to avoid a headset stall
+    if (stableFor < 1.5 && !busy && !renderer.xr.isPresenting) {
       stableFor += dt;
       if (stableFor >= 1.5) capture(splat);
     }
