@@ -33,7 +33,8 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
     else { r.getDrawingBufferSize(size); filmMat.uniforms.vp.value.set(0, 0, size.x, size.y); }
     filmMat.uniformsNeedUpdate = true;
   };
-  scene.add(film);
+  const filmScene = new THREE.Scene(); filmScene.add(film);
+  const uiScene = new THREE.Scene();
 
   // ---- soft contact shadows under objects and the VSplat character ----
   const c = document.createElement('canvas'); c.width = c.height = 128;
@@ -127,7 +128,7 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
   const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.36),
     new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, transparent: true }));
   panel.renderOrder = 10000; panel.visible = false;
-  scene.add(panel);
+  uiScene.add(panel);
   const list = Object.values(fx);
   function draw() {
     g.fillStyle = '#111a2b'; g.fillRect(0, 0, 512, 384);
@@ -139,29 +140,43 @@ void main(){vec2 p=gl_FragCoord.xy-vp.xy,c=p/vp.zw-.5;
     });
     tex.needsUpdate = true;
   }
-  const ray = new THREE.Raycaster(), was = { left: false, right: false };
-  let placed = false;
-  function updatePanel() {
-    if (!renderer.xr.isPresenting) { panel.visible = false; placed = false; return; }
-    if (!placed && APP.headPos.lengthSq() > 0) {
-      const f = APP.headFwd.clone().setY(0).normalize();
-      // to the left of where you first look
-      panel.position.copy(APP.headPos).addScaledVector(f, 0.9).add(new THREE.Vector3(f.z, -0.2, -f.x).multiplyScalar(0.55));
-      panel.lookAt(APP.headPos);
-      panel.visible = placed = true;
-      draw();
-    }
-    for (const side of ['left', 'right']) {
-      const h = APP.hands[side], down = h.active && h.pinching;
-      if (down && !was[side] && panel.visible) {
-        ray.set(h.rayOrigin, h.rayDir);
-        const hit = ray.intersectObject(panel)[0];
-        const f = hit && list[Math.floor(((1 - hit.uv.y) * 384 - 8) / 75)];
-        if (f) { f.on = !f.on; f.box.checked = f.on; draw(); }
-      }
-      was[side] = down;
-    }
+  const ray = new THREE.Raycaster();
+  for (let i = 0; i < 2; i++) {
+    const c = renderer.xr.getController(i);
+    c.addEventListener('select', () => {
+      if (!panel.visible) return;
+      c.updateWorldMatrix(true, false);
+      ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
+      ray.ray.direction.set(0, 0, -1).transformDirection(c.matrixWorld);
+      const hit = ray.intersectObject(panel)[0];
+      const f = hit && list[Math.floor(((1 - hit.uv.y) * 384 - 8) / 75)];
+      if (f) { f.on = !f.on; f.box.checked = f.on; draw(); }
+    });
   }
+  let placed = 0;
+  const eye = new THREE.Vector3(), dir = new THREE.Vector3();
+  renderer.xr.addEventListener('sessionstart', () => { placed = 0; });
+  renderer.xr.addEventListener('sessionend', () => { panel.visible = false; });
+  function updatePanel() {
+    // wait a few frames so head tracking is valid before placing
+    if (!renderer.xr.isPresenting || ++placed !== 10) return;
+    camera.getWorldPosition(eye); camera.getWorldDirection(dir).setY(0).normalize();
+    panel.position.copy(eye).addScaledVector(dir, 0.9).add(new THREE.Vector3(dir.z * 0.45, -0.2, -dir.x * 0.45));
+    panel.lookAt(eye);
+    panel.visible = true;
+    draw();
+  }
+
+  // ---- draw overlays in their own passes, after the app's frame ----
+  const baseRender = APP.visuals.render.bind(APP.visuals);
+  APP.visuals.render = () => {
+    baseRender();
+    const auto = renderer.autoClear;
+    renderer.autoClear = false;
+    if (film.visible) renderer.render(filmScene, camera);
+    if (panel.visible) { renderer.clearDepth(); renderer.render(uiScene, camera); }
+    renderer.autoClear = auto;
+  };
 
   // ---- FPS guard: drop one effect after two slow 2 s windows ----
   let frames = 0, time = 0, slow = 0;
